@@ -54,6 +54,35 @@ function isRegularStory(story) {
     return story && (story.type === 'User Story' || story.type === 'CR');
 }
 
+/**
+ * Splits MobileApp stories into "App Link" or keeps them as "MobileApp"
+ * based on the Azure DevOps [NT.Backlog.Item.Type] field.
+ */
+function applyMobileAppTeamSplit(area, backlogItemType) {
+    if (!area) return area;
+    const normalizedArea = String(area).replace(/\s+/g, '').toLowerCase();
+    if (normalizedArea !== 'mobileapp') return area;
+
+    const normalizedType = String(backlogItemType || '').replace(/\s+/g, '').toLowerCase();
+    return normalizedType === 'applink' ? 'App Link' : area;
+}
+
+/**
+ * Resolves the normalized Business Area for a story row, falling back to
+ * Iteration Path and applying team-specific rules (Integration, MobileApp split).
+ */
+function resolveStoryArea(rawArea, iterationPath, backlogItemType) {
+    let area = String(rawArea || '').trim();
+    if (area.toLowerCase() === 'integration') area = 'LDM Integration';
+    if (!area) {
+        const path = String(iterationPath || '').trim();
+        area = path.includes('\\') ? path.split('\\')[0].trim() : path;
+        if (area.toLowerCase() === 'integration') area = 'LDM Integration';
+    }
+    area = applyMobileAppTeamSplit(area, backlogItemType);
+    return area || 'General';
+}
+
 // =================================================================
 // STANDUP COMMENTS HELPERS
 // =================================================================
@@ -698,12 +727,8 @@ const dataProcessor = {
     rows.forEach(row => {
         const itemType = row['Work Item Type'];
         if (itemType === 'User Story' || itemType === 'CR' || itemType === 'Support log') {
-            let area = row['Business Area'];
-            if (area && area.trim().toLowerCase() === "integration") area = "LDM Integration";
-            if (!area || area.trim() === "") {
-                const path = row['Iteration Path'] || "";
-                area = path.includes('\\') ? path.split('\\')[0] : path;
-            }
+            const backlogItemType = row['Backlog Item Type'] ?? row['NT.Backlog.Item.Type'] ?? "";
+            const area = resolveStoryArea(row['Business Area'], row['Iteration Path'], backlogItemType);
             currentStory = {
                 id: row['ID'],
                 title: row['Title'],
@@ -711,7 +736,8 @@ const dataProcessor = {
                 state: row['State'],
                 assignedTo: row['Assigned To'] || "Unassigned",
                 tester: row['Assigned To Tester'] || "Unassigned",
-                area: area || "General",
+                area: area,
+                backlogItemType: String(backlogItemType).trim(),
                 priority: parseInt(row['Business Priority']) || 999,
                 tags: row['Tags'] ? row['Tags'].split(';').filter(t => t.trim() !== "") : [],
                 expectedRelease: row['Release Expected Date'] ? new Date(row['Release Expected Date']) : null,
@@ -782,7 +808,8 @@ const dataProcessor = {
     const backlogStories = rows.map(row => {
         const state = row['State'] || "";
         if (!["New", "Approved"].includes(state)) return null;
-        const area = row['Business Area'] || "General";
+        const backlogItemType = row['Backlog Item Type'] ?? row['NT.Backlog.Item.Type'] ?? "";
+        const area = resolveStoryArea(row['Business Area'], row['Iteration Path'], backlogItemType);
         return {
             id: row['ID'],
             title: row['Title'] || "Untitled",
@@ -791,6 +818,7 @@ const dataProcessor = {
             assignedTo: row['Assigned To'] || "Unassigned",
             tester: "Unassigned",
             area: area,
+            backlogItemType: String(backlogItemType).trim(),
             priority: parseInt(row['Business Priority']) || 999,
             tags: row['Tags'] ? row['Tags'].split(';').filter(t => t.trim() !== "") : [],
             expectedRelease: row['Release Expected Date'] ? new Date(row['Release Expected Date']) : null,
@@ -1633,6 +1661,7 @@ const ui = {
             if (area) {
                 const mapped = TEAM_NAME_TO_AREA[area.trim().toLowerCase()];
                 if (mapped) area = mapped;
+                area = applyMobileAppTeamSplit(area, item.backlogItemType ?? item['Backlog Item Type'] ?? item['NT.Backlog.Item.Type']);
             }
 
             return area || (allowGeneral ? 'General' : null);
@@ -4194,7 +4223,8 @@ const azureDevOps = {
                 'Tags': fields["System.Tags"],
                 'Changed Date': fields["System.ChangedDate"],
                 'Branch': fields["NT.Branch"],
-                'Customer': fields["Nt.Customer"]
+                'Customer': fields["Nt.Customer"],
+                'Backlog Item Type': fields["NT.Backlog.Item.Type"] || ""
             });
         });
         return rows;
@@ -4210,6 +4240,7 @@ const azureDevOps = {
             "MyCompany.MyProcess.Tester", "Microsoft.VSTS.Common.ResolvedDate",
             "System.State", "MyCompany.MyProcess.Release", "MyCompany.MyProcess.BusinessPriority",
             "System.Tags", "System.ChangedDate", "NT.Branch", "Nt.Customer",
+            "NT.Backlog.Item.Type",
             "System.Parent" // ✅ Added to resolve parent of standalone Bugs/Tasks
         ];
     },
@@ -4220,18 +4251,19 @@ const azureDevOps = {
             const fields = d.fields || {};
             const state = fields["System.State"] || "";
             if (!["New", "Approved"].includes(state)) return;
-            let area = fields["MyCompany.MyProcess.BusinessArea"] || "";
-            if (area && area.trim().toLowerCase() === "integration") area = "LDM Integration";
-            if (!area || area.trim() === "") {
-                const path = fields["System.IterationPath"] || "";
-                area = path.includes('\\') ? path.split('\\')[0] : path;
-            }
+            const backlogItemType = fields["NT.Backlog.Item.Type"] || "";
+            const area = resolveStoryArea(
+                fields["MyCompany.MyProcess.BusinessArea"],
+                fields["System.IterationPath"],
+                backlogItemType
+            );
             rows.push({
                 'ID': d.id,
                 'Work Item Type': fields["System.WorkItemType"] || "User Story",
                 'Title': fields["System.Title"] || "Untitled",
                 'Assigned To': fields["System.AssignedTo"]?.displayName || "Unassigned",
                 'Business Area': area,
+                'Backlog Item Type': backlogItemType,
                 'State': state,
                 'Business Priority': fields["MyCompany.MyProcess.BusinessPriority"] || 999,
                 'Release Expected Date': fields["MyCompany.MyProcess.Release"] ? new Date(fields["MyCompany.MyProcess.Release"]) : null,
