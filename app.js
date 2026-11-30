@@ -77,7 +77,6 @@ function resolveStoryArea(rawArea, iterationPath, backlogItemType) {
     if (!area) {
         const path = String(iterationPath || '').trim();
         area = path.includes('\\') ? path.split('\\')[0].trim() : path;
-        if (area.toLowerCase() === 'integration') area = 'LDM Integration';
     }
     area = applyMobileAppTeamSplit(area, backlogItemType);
     return area || 'General';
