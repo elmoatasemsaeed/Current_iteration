@@ -10,7 +10,7 @@ const CONFIG = {
     END_HOUR: 17,
     WEEKEND: [5, 6], // الجمعة والسبت
     BACKLOG_MONTHS: 2,
-    IGNORED_PR_REPOS: ["AutomatedTesting"]
+    IGNORED_PR_REPOS: ["AutomatedTesting", "Performance Testing"]
 };
 const AZURE_CONFIG = {
     ORG: "NTDotNet",
