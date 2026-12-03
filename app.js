@@ -9,7 +9,8 @@ const CONFIG = {
     START_HOUR: 9,
     END_HOUR: 17,
     WEEKEND: [5, 6], // الجمعة والسبت
-    BACKLOG_MONTHS: 2
+    BACKLOG_MONTHS: 2,
+    IGNORED_PR_REPOS: ["AutomatedTesting"]
 };
 const AZURE_CONFIG = {
     ORG: "NTDotNet",
@@ -52,6 +53,45 @@ function isBacklogStory(story) {
 }
 function isRegularStory(story) {
     return story && (story.type === 'User Story' || story.type === 'CR');
+}
+
+/**
+ * Returns true if a repository name is in CONFIG.IGNORED_PR_REPOS (case-insensitive).
+ */
+function isIgnoredPRRepo(repoName) {
+    if (!repoName) return false;
+    const normalized = repoName.toString().trim().toLowerCase();
+    return (CONFIG.IGNORED_PR_REPOS || []).some(r => r.toLowerCase() === normalized);
+}
+
+/**
+ * Returns true if a PR belongs to an ignored repository (supports raw Azure PRs and stored PR objects).
+ */
+function isIgnoredPR(pr) {
+    if (!pr) return true;
+    const repoName = typeof pr.repository === 'string'
+        ? pr.repository
+        : pr.repository?.name;
+    return isIgnoredPRRepo(repoName);
+}
+
+/**
+ * Strips PRs belonging to ignored repositories from db.pullRequests and story.pullRequests.
+ */
+function filterIgnoredPRsFromDb() {
+    if (Array.isArray(db.pullRequests)) {
+        db.pullRequests = db.pullRequests.filter(pr => !isIgnoredPR(pr));
+    }
+    const stripStoryPRs = (stories) => {
+        if (!Array.isArray(stories)) return;
+        stories.forEach(s => {
+            if (Array.isArray(s?.pullRequests)) {
+                s.pullRequests = s.pullRequests.filter(pr => !isIgnoredPR(pr));
+            }
+        });
+    };
+    stripStoryPRs(db.currentStories);
+    stripStoryPRs(db.backlogStories);
 }
 
 /**
@@ -523,6 +563,7 @@ const auth = {
                     if (!db.pullRequests) db.pullRequests = [];
                     if (!db.workItemsMap) db.workItemsMap = {};
                     if (!db.workItemHistory) db.workItemHistory = {};
+                    filterIgnoredPRsFromDb();
                     
                     migrateStandupComments();
                     
@@ -654,6 +695,7 @@ const dataProcessor = {
             if (!db.pullRequests) db.pullRequests = [];
             if (!db.workItemsMap) db.workItemsMap = {};
             if (!db.workItemHistory) db.workItemHistory = {};
+            filterIgnoredPRsFromDb();
 
             const metaRes = await fetch(`https://api.github.com/repos/${CONFIG.REPO_NAME}/contents/${CONFIG.FILE_PATH}`, {
                 headers: { 'Authorization': `token ${token}` }
@@ -3954,6 +3996,8 @@ const azureDevOps = {
             }
         }
 
+        rawPRs = rawPRs.filter(pr => !isIgnoredPR(pr));
+
         if (rawPRs.length === 0) {
             console.warn('⚠️ Azure لم يُرجع أي Pull Requests.');
             return [];
@@ -4169,6 +4213,7 @@ const azureDevOps = {
 
         let linkedPRCount = 0;
         (db.pullRequests || []).forEach(pr => {
+            if (isIgnoredPR(pr)) return;
             // الأولوية للربط الفعلي على Azure، ثم الحل الثانوي (العنوان / الـ Branch)
             const azureIds = Array.isArray(pr.linkedWorkItemIds) ? pr.linkedWorkItemIds : [];
             let stories = azureIds.length > 0 ? findStoriesByIds(azureIds) : [];
