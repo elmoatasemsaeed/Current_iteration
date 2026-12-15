@@ -42,7 +42,8 @@ let db = {
     standupCommentsStore: {},
     pullRequests: [],
     workItemsMap: {},
-    workItemHistory: {}
+    workItemHistory: {},
+    lastSuccessfulSync: null
 };
 
 let currentData = [];
@@ -1486,7 +1487,59 @@ const ui = {
         document.getElementById(`tab-${tabId}`).classList.add('active');
         this.renderAll();
     },
+    renderSyncStatus() {
+        const container = document.getElementById('sync-status-indicator');
+        if (!container) return;
+
+        const formatDateTime = (isoStr) => {
+            if (!isoStr) return '';
+            const d = new Date(isoStr);
+            if (isNaN(d.getTime())) return '';
+            return d.toLocaleString('en-GB', {
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit',
+                hour12: true
+            });
+        };
+
+        const lastSuccessIso = db.lastSuccessfulSync || null;
+        const lastSuccessFormatted = formatDateTime(lastSuccessIso);
+
+        let lastFailure = null;
+        try {
+            const raw = localStorage.getItem('last_sync_failure');
+            if (raw) lastFailure = JSON.parse(raw);
+        } catch (e) {
+            lastFailure = null;
+        }
+
+        const isLastFailed = Boolean(
+            lastFailure &&
+            lastFailure.failedAt &&
+            (!lastSuccessIso || new Date(lastFailure.failedAt) > new Date(lastSuccessIso))
+        );
+
+        let html = '';
+        if (lastSuccessFormatted) {
+            html += `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-google-green-light text-google-green font-medium border border-green-200" dir="rtl">✅ آخر مزامنة ناجحة: <span dir="ltr">${escapeHtml(lastSuccessFormatted)}</span></span>`;
+        } else {
+            html += `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-gray-100 text-gray-600 font-medium border border-gray-200" dir="rtl">🕒 لم تتم مزامنة ناجحة بعد</span>`;
+        }
+
+        if (isLastFailed) {
+            const failedFormatted = formatDateTime(lastFailure.failedAt);
+            const tooltip = lastFailure.error ? `سبب الفشل: ${lastFailure.error}` : 'فشلت آخر محاولة مزامنة';
+            const timePart = failedFormatted ? ` (<span dir="ltr">${escapeHtml(failedFormatted)}</span>)` : '';
+            html += `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-google-red-light text-google-red font-semibold border border-red-200" dir="rtl" title="${escapeHtml(tooltip)}">❌ آخر مزامنة فشلت${timePart}</span>`;
+        }
+
+        container.innerHTML = html;
+    },
     renderAll() {
+        this.renderSyncStatus();
         this.renderDashboard();
         this.renderDelivery();
         this.renderSettings();
@@ -3732,9 +3785,23 @@ const runWithConcurrency = async (items, concurrency, worker) => {
 
 const azureDevOps = {
     async sync() {
+        const recordSyncFailure = (errorMessage) => {
+            try {
+                localStorage.setItem('last_sync_failure', JSON.stringify({
+                    failedAt: new Date().toISOString(),
+                    error: errorMessage || 'Unknown error'
+                }));
+            } catch (e) {
+                console.warn('Failed to persist sync failure status:', e);
+            }
+            ui.renderSyncStatus();
+        };
+
         const pat = sessionStorage.getItem('az_pat');
         if (!pat) {
-            ui.showToast("Azure PAT مفقود. الرجاء تسجيل الدخول مجدداً.", "error");
+            const msg = "Azure PAT مفقود. الرجاء تسجيل الدخول مجدداً.";
+            recordSyncFailure(msg);
+            ui.showToast(msg, "error");
             return;
         }
 
@@ -3898,6 +3965,8 @@ const azureDevOps = {
             }
 
             // حفظ مرة واحدة فقط في النهاية بعد اكتمال القصص والـ Backlog والـ PRs
+            db.lastSuccessfulSync = new Date().toISOString();
+            localStorage.removeItem('last_sync_failure');
             await dataProcessor.saveToGitHub();
             ui.renderAll();
 
@@ -3908,6 +3977,7 @@ const azureDevOps = {
 
             // ✅ استرجاع البيانات من الـ snapshot لو حصل أي تلف
             db = dbSnapshot;
+            recordSyncFailure(error.message);
             ui.showToast("❌ فشل الاتصال بـ Azure: " + error.message, "error");
         } finally {
             ui.hideLoader();
