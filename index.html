@@ -422,11 +422,12 @@
     <div id="app-container" class="hidden">
         <header>
             <div class="max-w-full mx-auto px-4">
-                <div class="h-16 flex items-center justify-between">
+                <div class="min-h-16 py-2 flex flex-wrap items-center justify-between gap-2">
                     <div class="flex items-center gap-4">
                         <span class="header-brand"><span>Iteration</span> Follow-Up</span>
                     </div>
-                    <div class="flex items-center gap-2">
+                    <div class="flex items-center flex-wrap gap-2">
+                        <div id="sync-status-indicator" class="flex items-center flex-wrap gap-2 text-xs"></div>
                         <input type="file" id="csv-input" class="hidden" accept=".csv" onchange="dataProcessor.handleCSV(event)">
                         <button onclick="document.getElementById('csv-input').click()" class="btn btn-success">
                             📤 <span class="hidden md:inline">Upload CSV</span>
