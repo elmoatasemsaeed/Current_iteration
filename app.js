@@ -786,6 +786,7 @@ const dataProcessor = {
                 branch: row['Branch'] || "N/A",
                 customer: row['Customer'] || "General",
                 changedDate: row['Changed Date'] ? new Date(row['Changed Date']) : null,
+                createdDate: row['Created Date'] ? new Date(row['Created Date']) : null,
                 activatedDate: row['Activated Date'] ? new Date(row['Activated Date']) : null,
                 tasks: [],
                 bugs: [],
@@ -867,6 +868,7 @@ const dataProcessor = {
             branch: "N/A",
             customer: "General",
             changedDate: row['Changed Date'] ? new Date(row['Changed Date']) : null,
+            createdDate: row['Created Date'] ? new Date(row['Created Date']) : null,
             tasks: [],
             bugs: [],
             testCases: [],
@@ -1156,11 +1158,78 @@ const areaCommentManager = {
 };
 
 // =================================================================
-// TIMELINE MANAGER — Story Timeline (State History + PRs + Bug phases)
+// TIMELINE MANAGER — Merged Story Timeline (HomeVisit Lifecycle + PR Overlays)
 // =================================================================
 const timelineManager = {
+    mode: 'working', // 'working' (Sun-Thu, excl. Fri/Sat) | 'calendar'
 
-    // ---- Fetch state history lazily and persist ----
+    setMode(mode, storyId, containerId) {
+        this.mode = mode === 'calendar' ? 'calendar' : 'working';
+        const story = currentData.find(item => item.id.toString() === storyId.toString())
+            || (db.currentStories || []).find(item => item.id.toString() === storyId.toString())
+            || (db.backlogStories || []).find(item => item.id.toString() === storyId.toString());
+        if (story) {
+            this.render(story, containerId);
+        }
+    },
+
+    // ---- Working-day (Sun-Thu) vs Calendar duration in ms ----
+    calcDurationMs(startMs, endMs, mode = this.mode) {
+        if (endMs <= startMs) return 0;
+        if (mode === 'calendar') return endMs - startMs;
+
+        const weekends = CONFIG.WEEKEND || [5, 6];
+        let total = 0;
+        let cur = startMs;
+        while (cur < endMs) {
+            const d = new Date(cur);
+            const day = d.getDay();
+            const nextMidnight = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
+            const segEnd = Math.min(endMs, nextMidnight);
+            if (!weekends.includes(day)) {
+                total += (segEnd - cur);
+            }
+            cur = segEnd;
+        }
+        return total;
+    },
+
+    formatDuration(ms) {
+        if (!ms || ms <= 0) return '0.0d';
+        const hours = ms / (1000 * 60 * 60);
+        if (hours < 24) return `${hours.toFixed(1)}h`;
+        const days = ms / (1000 * 60 * 60 * 24);
+        return days >= 100 ? `${days.toFixed(0)}d` : `${days.toFixed(1)}d`;
+    },
+
+    isDoneState(state) {
+        return state === 'Tested' || state === 'Closed';
+    },
+
+    getLinkedPRs(story) {
+        const merged = new Map();
+        const addPr = (pr) => {
+            if (!pr || isIgnoredPR(pr) || !pr.creationDate) return;
+            const key = pr.id != null ? String(pr.id) : `${pr.creationDate}-${pr.title || ''}`;
+            if (!merged.has(key)) merged.set(key, pr);
+        };
+        (story.pullRequests || []).forEach(addPr);
+        (db.pullRequests || []).forEach(pr => {
+            if (pr.linkedStoryId && pr.linkedStoryId.toString() === story.id.toString()) {
+                addPr(pr);
+            }
+        });
+        return Array.from(merged.values())
+            .map(pr => ({
+                ...pr,
+                created: new Date(pr.creationDate),
+                closed: pr.closedDate ? new Date(pr.closedDate) : new Date()
+            }))
+            .filter(pr => !isNaN(pr.created.getTime()) && !isNaN(pr.closed.getTime()))
+            .sort((a, b) => a.created - b.created);
+    },
+
+    // ---- Fetch state history lazily (paginated) and persist ----
     async ensureHistory(storyId) {
         if (!db.workItemHistory) db.workItemHistory = {};
         if (db.workItemHistory[storyId]) return db.workItemHistory[storyId];
@@ -1173,34 +1242,41 @@ const timelineManager = {
 
         try {
             const authHeader = 'Basic ' + btoa(':' + pat);
-            const url = `https://dev.azure.com/${AZURE_CONFIG.ORG}/${AZURE_CONFIG.PROJECT}/_apis/wit/workItems/${storyId}/updates?api-version=6.0`;
-            const res = await fetchWithTimeout(url, { headers: { 'Authorization': authHeader } });
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-
-            const data = await res.json();
-            const stateChanges = [];
-            (data.value || []).forEach(update => {
-    const fields = update.fields || {};
-    if (fields['System.State']) {
-        const oldVal = fields['System.State'].oldValue;
-        const newVal = fields['System.State'].newValue;
-        if (oldVal !== newVal && newVal) {
-            
-            // ✅ Fix: تنظيف التاريخ الوهمي
-            let revDate = update.revisedDate;
-            if (!revDate || revDate.toString().startsWith('9999')) {
-                revDate = fields['System.ChangedDate']?.newValue || new Date().toISOString();
+            const allUpdates = [];
+            let skip = 0;
+            while (true) {
+                const url = `https://dev.azure.com/${AZURE_CONFIG.ORG}/${AZURE_CONFIG.PROJECT}/_apis/wit/workItems/${storyId}/updates?$top=200&$skip=${skip}&api-version=6.0`;
+                const res = await fetchWithTimeout(url, { headers: { 'Authorization': authHeader } });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const data = await res.json();
+                const page = Array.isArray(data.value) ? data.value : [];
+                allUpdates.push(...page);
+                if (page.length < 200) break;
+                skip += 200;
             }
 
-            stateChanges.push({
-                oldState: oldVal || 'New',
-                newState: newVal,
-                changedDate: revDate,
-                changedBy: update.revisedBy?.displayName || 'Unknown'
+            const stateChanges = [];
+            allUpdates.forEach(update => {
+                const fields = update.fields || {};
+                if (fields['System.State']) {
+                    const oldVal = fields['System.State'].oldValue;
+                    const newVal = fields['System.State'].newValue;
+                    if (oldVal !== newVal && newVal) {
+                        // ✅ Fix: تنظيف التاريخ الوهمي
+                        let revDate = fields['System.ChangedDate']?.newValue || update.revisedDate;
+                        if (!revDate || revDate.toString().startsWith('9999')) {
+                            revDate = new Date().toISOString();
+                        }
+
+                        stateChanges.push({
+                            oldState: oldVal || 'New',
+                            newState: newVal,
+                            changedDate: revDate,
+                            changedBy: update.revisedBy?.displayName || 'Unknown'
+                        });
+                    }
+                }
             });
-        }
-    }
-});
 
             db.workItemHistory[storyId] = stateChanges;
 
@@ -1216,67 +1292,142 @@ const timelineManager = {
         }
     },
 
-    // ---- Build timeline segments (pure logic) ----
-        buildSegments(story) {
-        // ✅ تم تغيير اسم المتغير من history إلى storyHistory لتجنب التعارض مع window.history
+    // ---- Build merged timeline segments + HomeVisit KPIs ----
+    buildTimelineData(story, mode = this.mode) {
         const storyHistory = db.workItemHistory?.[story.id] || [];
-        const prs = (db.pullRequests || [])
-            .filter(pr => pr.linkedStoryId && pr.linkedStoryId.toString() === story.id.toString() && pr.creationDate)
-            .map(pr => ({
-                ...pr,
-                created: new Date(pr.creationDate),
-                closed: pr.closedDate ? new Date(pr.closedDate) : new Date()
-            }))
-            .sort((a, b) => a.created - b.created);
+        const prs = this.getLinkedPRs(story);
 
-        // ✅ التعديل هنا كمان
         const sortedHistory = [...storyHistory]
             .filter(h => h.changedDate)
             .sort((a, b) => new Date(a.changedDate) - new Date(b.changedDate));
 
-        if (sortedHistory.length === 0) return [];
-
         const now = new Date();
         const rawSegments = [];
-        for (let i = 0; i < sortedHistory.length; i++) {
-            const change = sortedHistory[i];
-            const start = new Date(change.changedDate);
-            const end = i + 1 < sortedHistory.length ? new Date(sortedHistory[i + 1].changedDate) : now;
-            if (end <= start) continue;
-            rawSegments.push({ state: change.newState, start, end, changedBy: change.changedBy });
+
+        if (sortedHistory.length === 0) {
+            if (story.createdDate) {
+                const created = new Date(story.createdDate);
+                if (!isNaN(created.getTime()) && created < now) {
+                    rawSegments.push({
+                        state: story.state || 'New',
+                        start: created,
+                        end: now,
+                        changedBy: story.assignedTo || 'Created'
+                    });
+                }
+            }
+        } else {
+            if (sortedHistory[0].oldState && story.createdDate) {
+                const created = new Date(story.createdDate);
+                const firstTs = new Date(sortedHistory[0].changedDate);
+                if (!isNaN(created.getTime()) && created < firstTs) {
+                    rawSegments.push({
+                        state: sortedHistory[0].oldState,
+                        start: created,
+                        end: firstTs,
+                        changedBy: 'Created'
+                    });
+                }
+            }
+            for (let i = 0; i < sortedHistory.length; i++) {
+                const change = sortedHistory[i];
+                const start = new Date(change.changedDate);
+                const end = i + 1 < sortedHistory.length ? new Date(sortedHistory[i + 1].changedDate) : now;
+                if (isNaN(start.getTime()) || isNaN(end.getTime())) continue;
+                rawSegments.push({
+                    state: change.newState,
+                    start,
+                    end: end > start ? end : start,
+                    changedBy: change.changedBy
+                });
+            }
         }
 
-        // Phase classification
-        let hitFirstResolved = false;
+        if (rawSegments.length === 0) {
+            return { segments: [], metrics: null };
+        }
+
+        // Stop active time at final Tested/Closed transition (like HomeVisit)
+        const isCompleted = this.isDoneState(story.state);
+        let completionDate = null;
+        if (isCompleted) {
+            for (let i = rawSegments.length - 1; i >= 0; i--) {
+                if (this.isDoneState(rawSegments[i].state)) {
+                    completionDate = rawSegments[i].start;
+                } else {
+                    break;
+                }
+            }
+        }
+
+        // Phase classification (PO + Backlog + Dev Initial + Rework + Testing + On-Hold + Tested)
+        let firstApprovedSeen = false;
+        let firstActiveSeen = false;
+        let firstResolvedSeen = false;
+        let reworkLoops = 0;
         const classified = [];
-        rawSegments.forEach(seg => {
+
+        for (let i = 0; i < rawSegments.length; i++) {
+            const seg = rawSegments[i];
+
+            if (isCompleted && completionDate && seg.start >= completionDate && this.isDoneState(seg.state)) {
+                classified.push({
+                    ...seg,
+                    end: seg.start,
+                    phase: 'tested',
+                    isMilestone: true
+                });
+                continue;
+            }
+
+            if (seg.end <= seg.start) continue;
+
             let phase = null;
-            if (seg.state === 'Active' && !hitFirstResolved) {
-                phase = 'development';
-            } else if (seg.state === 'Resolved') {
-                hitFirstResolved = true;
-                phase = 'testing';
+            let afterActive = firstActiveSeen;
+            let afterApproved = firstApprovedSeen || firstActiveSeen;
+
+            if (seg.state === 'New') {
+                phase = 'po';
+            } else if (seg.state === 'Approved') {
+                firstApprovedSeen = true;
+                phase = 'backlog';
+            } else if (seg.state === 'Active') {
+                firstActiveSeen = true;
+                if (!firstResolvedSeen) {
+                    phase = 'development';
+                } else {
+                    phase = 'bugfix';
+                    if (i > 0 && rawSegments[i - 1].state === 'Resolved') {
+                        reworkLoops++;
+                    }
+                }
             } else if (seg.state === 'Active - With Bugs') {
+                firstActiveSeen = true;
                 phase = 'bugfix';
-            } else if (seg.state === 'Active' && hitFirstResolved) {
-                phase = 'bugfix'; // reopened after testing
-            } else if (seg.state === 'Tested' || seg.state === 'Closed') {
-                phase = 'Tested';
+                reworkLoops++;
+            } else if (seg.state === 'Resolved') {
+                firstResolvedSeen = true;
+                phase = 'testing';
             } else if (seg.state === 'On-Hold') {
                 phase = 'onhold';
+            } else if (this.isDoneState(seg.state)) {
+                phase = 'tested';
             }
-            if (phase) classified.push({ ...seg, phase });
-        });
+
+            if (phase) {
+                classified.push({ ...seg, phase, afterActive, afterApproved });
+            }
+        }
 
         // Split dev & bugfix phases by PRs (review overlays)
         const finalSegments = [];
         classified.forEach(seg => {
-            if (seg.phase !== 'development' && seg.phase !== 'bugfix') {
+            if (seg.isMilestone || (seg.phase !== 'development' && seg.phase !== 'bugfix')) {
                 finalSegments.push(seg);
                 return;
             }
 
-            const prsInPhase = prs.filter(pr => pr.created >= seg.start && pr.created < seg.end);
+            const prsInPhase = prs.filter(pr => pr.created < seg.end && pr.closed > seg.start);
             if (prsInPhase.length === 0) {
                 finalSegments.push(seg);
                 return;
@@ -1284,66 +1435,149 @@ const timelineManager = {
 
             let cursor = seg.start;
             prsInPhase.forEach(pr => {
+                if (pr.closed <= cursor) return;
                 const prStart = pr.created > cursor ? pr.created : cursor;
                 if (prStart > cursor) {
                     finalSegments.push({
                         phase: seg.phase,
                         subtype: seg.phase === 'development' ? 'development' : 'bugfix',
                         start: cursor,
-                        end: prStart
+                        end: prStart,
+                        changedBy: seg.changedBy
                     });
                 }
                 const prEnd = pr.closed < seg.end ? pr.closed : seg.end;
-                finalSegments.push({
-                    phase: seg.phase,
-                    subtype: 'review',
-                    start: prStart,
-                    end: prEnd,
-                    pr
-                });
-                cursor = prEnd;
+                if (prEnd > prStart) {
+                    finalSegments.push({
+                        phase: seg.phase,
+                        subtype: 'review',
+                        start: prStart,
+                        end: prEnd,
+                        pr,
+                        changedBy: pr.createdBy || seg.changedBy
+                    });
+                    cursor = prEnd;
+                }
             });
             if (cursor < seg.end) {
                 finalSegments.push({
                     phase: seg.phase,
                     subtype: seg.phase === 'development' ? 'development' : 'bugfix',
                     start: cursor,
-                    end: seg.end
+                    end: seg.end,
+                    changedBy: seg.changedBy
                 });
             }
         });
 
-        return finalSegments;
+        // Compute HomeVisit + PR metrics
+        let poMs = 0;
+        let backlogMs = 0;
+        let devInitialMs = 0;
+        let codeReviewMs = 0;
+        let devReworkMs = 0;
+        let bugReviewMs = 0;
+        let testingMs = 0;
+        let onHoldMs = 0;
+        let onHoldAfterActiveMs = 0;
+        let onHoldAfterApprovedMs = 0;
+
+        finalSegments.forEach(seg => {
+            if (seg.isMilestone) {
+                seg.durMs = 0;
+                return;
+            }
+            const durMs = this.calcDurationMs(seg.start.getTime(), seg.end.getTime(), mode);
+            seg.durMs = durMs;
+
+            if (seg.phase === 'po') {
+                poMs += durMs;
+            } else if (seg.phase === 'backlog') {
+                backlogMs += durMs;
+            } else if (seg.phase === 'development') {
+                if (seg.subtype === 'review') codeReviewMs += durMs;
+                else devInitialMs += durMs;
+            } else if (seg.phase === 'bugfix') {
+                if (seg.subtype === 'review') bugReviewMs += durMs;
+                else devReworkMs += durMs;
+            } else if (seg.phase === 'testing') {
+                testingMs += durMs;
+            } else if (seg.phase === 'onhold') {
+                onHoldMs += durMs;
+                if (seg.afterActive) onHoldAfterActiveMs += durMs;
+                if (seg.afterApproved) onHoldAfterApprovedMs += durMs;
+            }
+        });
+
+        const reviewTotalMs = codeReviewMs + bugReviewMs;
+        const devTotalMs = devInitialMs + codeReviewMs + devReworkMs + bugReviewMs;
+        const reworkTotalMs = devReworkMs + bugReviewMs;
+        const teamActiveMs = devTotalMs + testingMs + onHoldAfterActiveMs;
+        const teamApprovedMs = backlogMs + devTotalMs + testingMs + onHoldAfterApprovedMs;
+        const endToEndMs = poMs + backlogMs + devTotalMs + testingMs + onHoldMs;
+        const reworkPct = devTotalMs > 0 ? (reworkTotalMs / devTotalMs) * 100 : 0;
+
+        return {
+            segments: finalSegments,
+            metrics: {
+                poMs,
+                backlogMs,
+                devInitialMs,
+                codeReviewMs,
+                devReworkMs,
+                bugReviewMs,
+                reviewTotalMs,
+                devTotalMs,
+                reworkTotalMs,
+                testingMs,
+                onHoldMs,
+                teamActiveMs,
+                teamApprovedMs,
+                endToEndMs,
+                reworkLoops,
+                reworkPct,
+                isCompleted,
+                completionDate
+            }
+        };
     },
 
-    // ---- Render timeline HTML ----
+    buildSegments(story) {
+        return this.buildTimelineData(story, this.mode).segments;
+    },
+
+    // ---- Render merged timeline HTML ----
     render(story, containerId) {
         const container = document.getElementById(containerId);
         if (!container) return;
 
-        const segments = this.buildSegments(story);
+        const { segments, metrics } = this.buildTimelineData(story, this.mode);
         if (!segments || segments.length === 0) {
             container.innerHTML = `<div class="text-center text-gray-400 text-sm py-4 italic">No state history available for this story yet.</div>`;
             return;
         }
 
         const colorMap = {
-            development: '#3b82f6',
-            review:      '#f59e0b',
-            testing:     '#22c55e',
-            bugfix:      '#ef4444',
+            po:          '#f59e0b',
+            backlog:     '#6366f1',
+            development: '#0ea5e9',
+            review:      '#8b5cf6',
+            testing:     '#10b981',
+            bugfix:      '#f43f5e',
             bugreview:   '#f97316',
-            onhold:      '#94a3b8',
-            Tested:        '#10b981'
+            onhold:      '#64748b',
+            tested:      '#059669'
         };
         const labelMap = {
+            po:          'PO (New)',
+            backlog:     'Backlog (Approved)',
             development: 'Development',
-            review:      'Code Review',
+            review:      'Code Review (PR)',
             testing:     'Testing',
             bugfix:      'Bug Fixing',
-            bugreview:   'Bug Review',
+            bugreview:   'Bug Review (PR)',
             onhold:      'On Hold',
-            Tested:      'Tested since'
+            tested:      story.state === 'Closed' ? 'Closed' : 'Tested'
         };
         const keyOf = (seg) => {
             if (seg.phase === 'development') return seg.subtype === 'review' ? 'review' : 'development';
@@ -1351,77 +1585,154 @@ const timelineManager = {
             return seg.phase;
         };
 
-        const minDate = Math.min(...segments.map(s => s.start.getTime()));
-        const maxDate = Math.max(...segments.map(s => s.end.getTime()));
-        const totalDuration = maxDate - minDate || 1;
+        const renderBarTrack = (trackSegments, trackTitle) => {
+            const timed = trackSegments.filter(s => !s.isMilestone && s.end > s.start);
+            if (timed.length === 0) return '';
 
-        // Bars
-        let barsHtml = segments.map(seg => {
-            const startMs = seg.start.getTime();
-            const endMs = seg.end.getTime();
-            const leftPct = ((startMs - minDate) / totalDuration) * 100;
-            const widthPct = ((endMs - startMs) / totalDuration) * 100;
-            const key = keyOf(seg);
-            const color = colorMap[key] || '#94a3b8';
-            const days = ((endMs - startMs) / (1000 * 60 * 60 * 24)).toFixed(1);
-            const title = `${labelMap[key]} — ${seg.start.toLocaleDateString('en-GB')} → ${seg.end.toLocaleDateString('en-GB')} (${days}d)`;
-            return `<div class="absolute top-0 h-10 flex items-center justify-center text-white text-[9px] font-bold overflow-hidden border-r border-white/40"
-                        style="left:${leftPct}%; width:${widthPct}%; background-color:${color};"
-                        title="${escapeHtml(title)}">
-                        ${widthPct > 9 ? escapeHtml(labelMap[key]) : ''}
-                    </div>`;
-        }).join('');
+            const minDate = Math.min(...timed.map(s => s.start.getTime()));
+            const maxDate = Math.max(...timed.map(s => s.end.getTime()));
+            const totalDuration = maxDate - minDate || 1;
 
-        // Date markers
-        const startDate = new Date(minDate);
-        const totalDays = Math.ceil((maxDate - minDate) / (1000 * 60 * 60 * 24));
-        const step = Math.max(1, Math.ceil(totalDays / 8));
-        const dateMarkers = [];
-        for (let i = 0; i <= totalDays; i += step) {
-            const d = new Date(startDate);
-            d.setDate(d.getDate() + i);
-            const leftPct = ((d.getTime() - minDate) / totalDuration) * 100;
-            dateMarkers.push(`<div class="absolute top-12 text-[8px] text-gray-400 transform -translate-x-1/2 whitespace-nowrap" style="left:${leftPct}%">
-                ${d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })}
-            </div>`);
-        }
+            const barsHtml = timed.map(seg => {
+                const startMs = seg.start.getTime();
+                const endMs = seg.end.getTime();
+                const leftPct = ((startMs - minDate) / totalDuration) * 100;
+                const widthPct = Math.max(0.4, ((endMs - startMs) / totalDuration) * 100);
+                const key = keyOf(seg);
+                const color = colorMap[key] || '#94a3b8';
+                const durLabel = this.formatDuration(seg.durMs);
+                const prTag = seg.pr ? ` #${seg.pr.id}` : '';
+                const title = `${labelMap[key]}${prTag} — ${seg.start.toLocaleDateString('en-GB')} → ${seg.end.toLocaleDateString('en-GB')} (${durLabel})`;
+                return `<div class="absolute top-0 h-9 flex items-center justify-center text-white text-[9px] font-bold overflow-hidden border-r border-white/40"
+                            style="left:${leftPct}%; width:${widthPct}%; background-color:${color};"
+                            title="${escapeHtml(title)}">
+                            ${widthPct > 10 ? escapeHtml(labelMap[key]) : (widthPct > 5 ? escapeHtml(durLabel) : '')}
+                        </div>`;
+            }).join('');
 
-        // Legend
+            const startDate = new Date(minDate);
+            const totalCalDays = Math.max(1, Math.ceil((maxDate - minDate) / (1000 * 60 * 60 * 24)));
+            const step = Math.max(1, Math.ceil(totalCalDays / 7));
+            const dateMarkers = [];
+            for (let i = 0; i <= totalCalDays; i += step) {
+                const d = new Date(startDate);
+                d.setDate(d.getDate() + i);
+                const leftPct = Math.min(100, ((d.getTime() - minDate) / totalDuration) * 100);
+                dateMarkers.push(`<div class="absolute top-10 text-[8px] text-gray-400 transform -translate-x-1/2 whitespace-nowrap" style="left:${leftPct}%">
+                    ${d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })}
+                </div>`);
+            }
+
+            const spanMs = this.calcDurationMs(minDate, maxDate, this.mode);
+            return `
+                <div class="mb-2">
+                    <div class="flex justify-between items-center text-[10px] font-bold text-slate-500 mb-1">
+                        <span>${escapeHtml(trackTitle)}</span>
+                        <span>Span: ${this.formatDuration(spanMs)}</span>
+                    </div>
+                    <div class="relative bg-slate-50 rounded-lg px-2 pt-2 border border-slate-100" style="height:64px;">
+                        <div class="relative h-9 rounded overflow-hidden bg-slate-200/50">${barsHtml}</div>
+                        ${dateMarkers.join('')}
+                    </div>
+                </div>
+            `;
+        };
+
+        const hasPreExec = segments.some(s => s.phase === 'po' || s.phase === 'backlog');
+        const execSegments = segments.filter(s => !s.isMilestone && s.phase !== 'po' && s.phase !== 'backlog');
+
+        const fullTrackHtml = renderBarTrack(
+            segments,
+            hasPreExec ? '🌐 Full Lifecycle (PO → Backlog → Execution)' : '⚡ Execution Lifecycle'
+        );
+        const execZoomTrackHtml = (hasPreExec && execSegments.length > 0)
+            ? renderBarTrack(execSegments, '⚡ Execution Zoom (Dev + PR Review + Testing + Rework)')
+            : '';
+
+        // Summary KPI pills (HomeVisit + PR Review)
+        const m = metrics;
+        const kpiCards = [
+            { label: 'PO (New)', val: this.formatDuration(m.poMs), cls: 'bg-amber-50 border-amber-200 text-amber-800', show: m.poMs > 0 || hasPreExec },
+            { label: 'Backlog (Appr)', val: this.formatDuration(m.backlogMs), cls: 'bg-indigo-50 border-indigo-200 text-indigo-800', show: m.backlogMs > 0 || hasPreExec },
+            { label: 'Dev Coding', val: this.formatDuration(m.devInitialMs), cls: 'bg-sky-50 border-sky-200 text-sky-800', show: true },
+            { label: 'PR Review', val: this.formatDuration(m.reviewTotalMs), cls: 'bg-violet-50 border-violet-200 text-violet-800', show: m.reviewTotalMs > 0 },
+            { label: 'Rework', val: `${this.formatDuration(m.reworkTotalMs)} (${m.reworkLoops})`, cls: 'bg-rose-50 border-rose-200 text-rose-800', show: m.reworkTotalMs > 0 || m.reworkLoops > 0 },
+            { label: 'Testing', val: this.formatDuration(m.testingMs), cls: 'bg-emerald-50 border-emerald-200 text-emerald-800', show: true },
+            { label: 'Team (Act→Test)', val: this.formatDuration(m.teamActiveMs), cls: 'bg-teal-50 border-teal-200 text-teal-800', show: true },
+            { label: 'Team (Appr→Test)', val: this.formatDuration(m.teamApprovedMs), cls: 'bg-purple-50 border-purple-200 text-purple-800', show: m.backlogMs > 0 },
+            { label: 'On-Hold', val: this.formatDuration(m.onHoldMs), cls: 'bg-slate-100 border-slate-200 text-slate-700', show: m.onHoldMs > 0 }
+        ].filter(c => c.show).map(c => `
+            <div class="px-2.5 py-1.5 rounded-lg border ${c.cls} flex flex-col">
+                <span class="text-[9px] font-bold uppercase opacity-75">${escapeHtml(c.label)}</span>
+                <span class="text-xs font-extrabold">${escapeHtml(c.val)}</span>
+            </div>
+        `).join('');
+
+        // Mode toggle + Legend
         const uniqueKeys = [...new Set(segments.map(keyOf))];
         const legendHtml = uniqueKeys.map(k => `
             <div class="flex items-center gap-1 text-[10px] font-bold text-slate-600">
-                <div class="w-3 h-3 rounded-sm" style="background-color:${colorMap[k]}"></div>
+                <div class="w-2.5 h-2.5 rounded-sm" style="background-color:${colorMap[k]}"></div>
                 <span>${escapeHtml(labelMap[k])}</span>
             </div>
         `).join('');
 
-        // Detail list
+        const modeToggleHtml = `
+            <div class="inline-flex bg-slate-100 border border-slate-200 rounded-lg p-0.5 text-[10px] font-bold">
+                <button type="button"
+                    onclick="timelineManager.setMode('working', '${story.id}', '${containerId}')"
+                    class="px-2 py-0.5 rounded-md transition ${this.mode === 'working' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}">
+                    Working (Sun–Thu)
+                </button>
+                <button type="button"
+                    onclick="timelineManager.setMode('calendar', '${story.id}', '${containerId}')"
+                    class="px-2 py-0.5 rounded-md transition ${this.mode === 'calendar' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}">
+                    Calendar
+                </button>
+            </div>
+        `;
+
+        // Chronological detail list
         const detailList = segments.map(seg => {
             const key = keyOf(seg);
-            const days = ((seg.end - seg.start) / (1000 * 60 * 60 * 24)).toFixed(1);
             const pr = seg.pr;
+            const actor = seg.changedBy ? `<span class="text-[9px] text-slate-400">• ${escapeHtml(seg.changedBy)}</span>` : '';
+            if (seg.isMilestone) {
+                return `<div class="flex justify-between items-center bg-emerald-50/70 rounded-md px-2 py-1 text-[10px] border border-emerald-200">
+                    <span class="flex items-center gap-2">
+                        <span class="inline-block w-2.5 h-2.5 rounded-full" style="background-color:${colorMap[key]}"></span>
+                        <span class="font-bold text-emerald-800">✓ ${escapeHtml(labelMap[key])}</span>
+                        ${actor}
+                    </span>
+                    <span class="font-mono text-emerald-700 font-bold">${seg.start.toLocaleDateString('en-GB')}</span>
+                </div>`;
+            }
+            const durText = this.formatDuration(seg.durMs);
             return `<div class="flex justify-between items-center bg-slate-50 rounded-md px-2 py-1 text-[10px] border border-slate-100">
-                <span class="flex items-center gap-2">
+                <span class="flex items-center gap-1.5 flex-wrap">
                     <span class="inline-block w-2.5 h-2.5 rounded-sm" style="background-color:${colorMap[key]}"></span>
                     <span class="font-bold text-slate-700">${escapeHtml(labelMap[key])}</span>
-                    ${pr ? `<span class="text-[9px] text-indigo-600 font-mono">#${pr.id}</span>` : ''}
+                    ${pr ? `<span class="text-[9px] text-violet-700 bg-violet-100 px-1 rounded font-mono">#${pr.id}</span>` : ''}
+                    ${actor}
                 </span>
-                <span class="font-mono text-gray-500">${seg.start.toLocaleDateString('en-GB')} → ${seg.end.toLocaleDateString('en-GB')} <span class="text-slate-700 font-bold">(${days}d)</span></span>
+                <span class="font-mono text-gray-500 whitespace-nowrap">${seg.start.toLocaleDateString('en-GB')} → ${seg.end.toLocaleDateString('en-GB')} <span class="text-slate-700 font-bold">(${durText})</span></span>
             </div>`;
         }).join('');
 
-        const totalSpan = ((maxDate - minDate) / (1000 * 60 * 60 * 24)).toFixed(1);
-
         container.innerHTML = `
-            <div class="mb-3 flex flex-wrap gap-3 items-center justify-between">
-                <div class="flex flex-wrap gap-3">${legendHtml}</div>
-                <div class="text-[10px] text-slate-500 font-bold">Total: ${totalSpan} days</div>
+            <div class="mb-3 flex flex-wrap gap-2 items-center justify-between">
+                <div class="flex flex-wrap gap-2.5">${legendHtml}</div>
+                <div class="flex items-center gap-2">
+                    ${modeToggleHtml}
+                    <span class="text-[10px] text-slate-600 font-bold bg-slate-100 px-2 py-1 rounded-md">
+                        End-to-End: ${this.formatDuration(m.endToEndMs)}
+                    </span>
+                </div>
             </div>
-            <div class="relative bg-slate-50 rounded-lg p-2 pt-2" style="height:72px;">
-                <div class="relative h-10 rounded overflow-hidden">${barsHtml}</div>
-                ${dateMarkers.join('')}
-            </div>
-            <div class="mt-3 space-y-1">${detailList}</div>
+            <div class="grid grid-cols-3 sm:grid-cols-5 gap-1.5 mb-3">${kpiCards}</div>
+            ${fullTrackHtml}
+            ${execZoomTrackHtml}
+            <div class="mt-3 space-y-1 max-h-56 overflow-y-auto pr-1">${detailList}</div>
         `;
     },
 
@@ -3108,7 +3419,7 @@ const ui = {
         <div class="mt-6 border-t-2 border-dashed border-indigo-200 pt-4">
             <h4 class="font-bold text-slate-700 text-sm mb-3 flex items-center gap-2">
                 📅 Story Timeline
-                <span class="text-[10px] font-normal text-gray-400">(state history + PR overlays)</span>
+                <span class="text-[10px] font-normal text-gray-400">(PO + Backlog + Dev + PR Review + Testing)</span>
             </h4>
             <div id="${timelineContainerId}"></div>
         </div>
@@ -3129,6 +3440,7 @@ const ui = {
             <div class="mt-6 p-4 bg-google-blue-light rounded-xl border border-google-blue/30">
                 <div class="flex justify-between items-center"><span class="text-xs font-bold text-slate-500 uppercase">Client Release Date</span><span class="text-sm font-bold text-slate-700">${s.expectedRelease instanceof Date ? escapeHtml(s.expectedRelease.toLocaleDateString()) : 'Not Scheduled'}</span></div>
             </div>
+            ${isRegularStory(s) ? timelineBlockHtml : ''}
         `;
     } else {
         const nonTestTasks = s.tasks.filter(t => t['Activity'] !== 'Testing' && t['Activity'] !== 'Preparation');
@@ -3189,7 +3501,7 @@ const ui = {
     document.body.style.overflow = 'hidden';
 
     // ✅ Load timeline lazily (async, after modal is shown)
-    if (!isBacklogStory(s) && isRegularStory(s)) {
+    if (isRegularStory(s)) {
         timelineManager.loadAndRender(s, timelineContainerId);
     }
 },
@@ -4336,6 +4648,7 @@ const azureDevOps = {
                 'Business Priority': fields["MyCompany.MyProcess.BusinessPriority"],
                 'Tags': fields["System.Tags"],
                 'Changed Date': fields["System.ChangedDate"],
+                'Created Date': fields["System.CreatedDate"],
                 'Branch': fields["NT.Branch"],
                 'Customer': fields["Nt.Customer"],
                 'Backlog Item Type': fields["NT.Backlog.Item.Type"] || ""
@@ -4353,7 +4666,7 @@ const azureDevOps = {
             "System.IterationPath", "Custom.CustomResolvedDate", "MyCompany.MyProcess.TestedDate",
             "MyCompany.MyProcess.Tester", "Microsoft.VSTS.Common.ResolvedDate",
             "System.State", "MyCompany.MyProcess.Release", "MyCompany.MyProcess.BusinessPriority",
-            "System.Tags", "System.ChangedDate", "NT.Branch", "Nt.Customer",
+            "System.Tags", "System.ChangedDate", "System.CreatedDate", "NT.Branch", "Nt.Customer",
             "NT.Backlog.Item.Type",
             "System.Parent" // ✅ Added to resolve parent of standalone Bugs/Tasks
         ];
@@ -4383,7 +4696,8 @@ const azureDevOps = {
                 'Release Expected Date': fields["MyCompany.MyProcess.Release"] ? new Date(fields["MyCompany.MyProcess.Release"]) : null,
                 'Tags': fields["System.Tags"] || "",
                 'Iteration Path': fields["System.IterationPath"] || "",
-                'Changed Date': fields["System.ChangedDate"] ? new Date(fields["System.ChangedDate"]) : null
+                'Changed Date': fields["System.ChangedDate"] ? new Date(fields["System.ChangedDate"]) : null,
+                'Created Date': fields["System.CreatedDate"] ? new Date(fields["System.CreatedDate"]) : null
             });
         });
         return rows;
