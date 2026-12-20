@@ -1162,6 +1162,10 @@ const areaCommentManager = {
 // =================================================================
 const timelineManager = {
     mode: 'working', // 'working' (Sun-Thu, excl. Fri/Sat) | 'calendar'
+    areaSummaryExpanded: false,
+    areaSummaryAggMode: 'avg', // 'avg' | 'total'
+    _lastAreaStories: [],
+    _lastSelectedAreas: [],
 
     setMode(mode, storyId, containerId) {
         this.mode = mode === 'calendar' ? 'calendar' : 'working';
@@ -1757,6 +1761,224 @@ const timelineManager = {
             return;
         }
         this.render(story, containerId);
+    },
+
+    // ---- Area-level Collapsible Summary (Kanban top bar) ----
+    toggleAreaSummary() {
+        this.areaSummaryExpanded = !this.areaSummaryExpanded;
+        this.renderAreaSummary(this._lastAreaStories, this._lastSelectedAreas);
+    },
+
+    setAreaSummaryMode(mode) {
+        this.mode = mode === 'calendar' ? 'calendar' : 'working';
+        this.renderAreaSummary(this._lastAreaStories, this._lastSelectedAreas);
+    },
+
+    setAreaSummaryAggMode(aggMode) {
+        this.areaSummaryAggMode = aggMode === 'total' ? 'total' : 'avg';
+        this.renderAreaSummary(this._lastAreaStories, this._lastSelectedAreas);
+    },
+
+    async loadMissingAreaHistory() {
+        const pat = sessionStorage.getItem('az_pat');
+        if (!pat) {
+            ui.showToast('⚠️ No Azure PAT found. Please login/sync with Azure first.', 'error');
+            return;
+        }
+        const missing = (this._lastAreaStories || []).filter(s => db.workItemHistory?.[s.id] === undefined);
+        if (missing.length === 0) return;
+
+        const btn = document.getElementById('btn-load-area-history');
+        if (btn) {
+            btn.disabled = true;
+            btn.innerHTML = `⏳ Loading (0/${missing.length})...`;
+        }
+
+        let done = 0;
+        const concurrency = 6;
+        let idx = 0;
+        const worker = async () => {
+            while (idx < missing.length) {
+                const story = missing[idx++];
+                await this.ensureHistory(story.id);
+                done++;
+                if (btn) btn.innerHTML = `⏳ Loading (${done}/${missing.length})...`;
+            }
+        };
+        await Promise.all(Array.from({ length: Math.min(concurrency, missing.length) }, () => worker()));
+        this.renderAreaSummary(this._lastAreaStories, this._lastSelectedAreas);
+    },
+
+    renderAreaSummary(stories = [], selectedAreas = []) {
+        const container = document.getElementById('kanban-area-summary');
+        if (!container) return;
+
+        this._lastAreaStories = stories;
+        this._lastSelectedAreas = selectedAreas;
+
+        if (!stories || stories.length === 0) {
+            container.innerHTML = '';
+            return;
+        }
+
+        const analyzed = [];
+        let missingCount = 0;
+        stories.forEach(s => {
+            const hasHist = db.workItemHistory?.[s.id] !== undefined;
+            if (!hasHist) missingCount++;
+            if (hasHist || s.createdDate) {
+                const { metrics } = this.buildTimelineData(s, this.mode);
+                if (metrics) analyzed.push({ story: s, metrics });
+            }
+        });
+
+        const n = analyzed.length;
+        const sum = (fn) => analyzed.reduce((acc, x) => acc + fn(x.metrics), 0);
+
+        const totals = {
+            poMs: sum(m => m.poMs),
+            backlogMs: sum(m => m.backlogMs),
+            devInitialMs: sum(m => m.devInitialMs),
+            reviewTotalMs: sum(m => m.reviewTotalMs),
+            reworkTotalMs: sum(m => m.reworkTotalMs),
+            devTotalMs: sum(m => m.devTotalMs),
+            testingMs: sum(m => m.testingMs),
+            teamActiveMs: sum(m => m.teamActiveMs),
+            teamApprovedMs: sum(m => m.teamApprovedMs),
+            onHoldMs: sum(m => m.onHoldMs),
+            endToEndMs: sum(m => m.endToEndMs),
+            reworkLoops: sum(m => m.reworkLoops),
+            reworkStories: analyzed.filter(x => x.metrics.reworkTotalMs > 0 || x.metrics.reworkLoops > 0).length
+        };
+
+        const div = n > 0 ? (this.areaSummaryAggMode === 'avg' ? n : 1) : 1;
+        const val = (ms) => this.formatDuration(ms / div);
+        const reworkPct = totals.devTotalMs > 0 ? (totals.reworkTotalMs / totals.devTotalMs) * 100 : 0;
+
+        const areaLabel = selectedAreas.length === 0
+            ? 'All Areas'
+            : (selectedAreas.length <= 2 ? selectedAreas.join(', ') : `${selectedAreas.length} Areas Selected`);
+
+        const prefix = this.areaSummaryAggMode === 'avg' ? 'Avg' : 'Total';
+
+        const kpiCards = [
+            { label: `${prefix} PO (New)`, val: val(totals.poMs), sub: `Total: ${this.formatDuration(totals.poMs)}`, cls: 'bg-amber-50 border-amber-200 text-amber-800' },
+            { label: `${prefix} Backlog (Appr)`, val: val(totals.backlogMs), sub: `Total: ${this.formatDuration(totals.backlogMs)}`, cls: 'bg-indigo-50 border-indigo-200 text-indigo-800' },
+            { label: `${prefix} Dev Coding`, val: val(totals.devInitialMs), sub: `Total: ${this.formatDuration(totals.devInitialMs)}`, cls: 'bg-sky-50 border-sky-200 text-sky-800' },
+            { label: `${prefix} PR Review`, val: val(totals.reviewTotalMs), sub: `Total: ${this.formatDuration(totals.reviewTotalMs)}`, cls: 'bg-violet-50 border-violet-200 text-violet-800' },
+            { label: `${prefix} Rework`, val: `${val(totals.reworkTotalMs)}`, sub: `${reworkPct.toFixed(1)}% of Dev • ${totals.reworkStories}/${n} stories (${totals.reworkLoops} loops)`, cls: 'bg-rose-50 border-rose-200 text-rose-800' },
+            { label: `${prefix} Testing`, val: val(totals.testingMs), sub: `Total: ${this.formatDuration(totals.testingMs)}`, cls: 'bg-emerald-50 border-emerald-200 text-emerald-800' },
+            { label: `${prefix} Team (Act→Test)`, val: val(totals.teamActiveMs), sub: `Dev + PR + Test + Hold`, cls: 'bg-teal-50 border-teal-200 text-teal-800' },
+            { label: `${prefix} Team (Appr→Test)`, val: val(totals.teamApprovedMs), sub: `Backlog + Dev + PR + Test`, cls: 'bg-purple-50 border-purple-200 text-purple-800' },
+            { label: `${prefix} On-Hold`, val: val(totals.onHoldMs), sub: `Total: ${this.formatDuration(totals.onHoldMs)}`, cls: 'bg-slate-100 border-slate-200 text-slate-700' },
+            { label: `${prefix} End-to-End`, val: val(totals.endToEndMs), sub: `New → Tested`, cls: 'bg-blue-50 border-blue-200 text-blue-800' }
+        ];
+
+        // Proportional lifecycle breakdown bar (PO + Backlog + Dev Coding + PR Review + Rework + Testing)
+        const barTotal = totals.poMs + totals.backlogMs + totals.devInitialMs + totals.reviewTotalMs + totals.reworkTotalMs + totals.testingMs;
+        const barSegs = [
+            { label: 'PO', val: totals.poMs, color: '#f59e0b' },
+            { label: 'Backlog', val: totals.backlogMs, color: '#6366f1' },
+            { label: 'Dev Coding', val: totals.devInitialMs, color: '#0ea5e9' },
+            { label: 'PR Review', val: totals.reviewTotalMs, color: '#8b5cf6' },
+            { label: 'Rework', val: totals.reworkTotalMs, color: '#f43f5e' },
+            { label: 'Testing', val: totals.testingMs, color: '#10b981' }
+        ];
+        const barHtml = barTotal > 0 ? `
+            <div class="mt-3">
+                <div class="flex justify-between text-[10px] font-bold text-slate-500 mb-1">
+                    <span>📊 Area Lifecycle Breakdown (${prefix})</span>
+                    <span>${this.mode === 'working' ? 'Working Days (Sun–Thu)' : 'Calendar Days'}</span>
+                </div>
+                <div class="h-6 rounded-lg overflow-hidden flex bg-slate-100 border border-slate-200">
+                    ${barSegs.map(seg => {
+                        const pct = (seg.val / barTotal) * 100;
+                        if (pct <= 0.4) return '';
+                        return `<div class="h-full flex items-center justify-center text-white text-[9px] font-bold overflow-hidden border-r border-white/30"
+                                    style="width:${pct}%; background-color:${seg.color};"
+                                    title="${seg.label}: ${val(seg.val)} (${pct.toFixed(1)}%)">
+                                    ${pct >= 8 ? `${seg.label} ${pct.toFixed(0)}%` : ''}
+                                </div>`;
+                    }).join('')}
+                </div>
+            </div>
+        ` : '';
+
+        container.innerHTML = `
+            <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+                <div onclick="timelineManager.toggleAreaSummary()"
+                     class="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 cursor-pointer hover:bg-slate-50 transition select-none">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <span class="text-sm font-bold text-slate-800">📊 Area Cycle Time &amp; PR Summary</span>
+                        <span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">${escapeHtml(areaLabel)}</span>
+                        <span class="text-[11px] font-semibold text-slate-500">${n}/${stories.length} stories analyzed</span>
+                        ${!this.areaSummaryExpanded && n > 0 ? `
+                            <div class="hidden md:flex items-center gap-1.5 ml-2">
+                                <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">PO: ${val(totals.poMs)}</span>
+                                <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-sky-50 text-sky-800 border border-sky-200">Dev: ${val(totals.devInitialMs)}</span>
+                                <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-violet-50 text-violet-800 border border-violet-200">PR: ${val(totals.reviewTotalMs)}</span>
+                                <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">Test: ${val(totals.testingMs)}</span>
+                                <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-teal-50 text-teal-800 border border-teal-200">Team(Act→Test): ${val(totals.teamActiveMs)}</span>
+                            </div>
+                        ` : ''}
+                    </div>
+                    <div class="flex items-center gap-2">
+                        ${missingCount > 0 ? `<span class="text-[10px] font-semibold text-amber-600 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">${missingCount} missing history</span>` : ''}
+                        <span class="text-xs font-bold text-indigo-600">${this.areaSummaryExpanded ? '▲ Collapse' : '▼ Expand'}</span>
+                    </div>
+                </div>
+                ${this.areaSummaryExpanded ? `
+                    <div class="px-4 pb-4 pt-2 border-t border-slate-100 bg-slate-50/40">
+                        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <div class="inline-flex bg-slate-100 border border-slate-200 rounded-lg p-0.5 text-[10px] font-bold">
+                                    <button type="button" onclick="timelineManager.setAreaSummaryAggMode('avg')"
+                                        class="px-2.5 py-1 rounded-md transition ${this.areaSummaryAggMode === 'avg' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}">
+                                        Average / Story
+                                    </button>
+                                    <button type="button" onclick="timelineManager.setAreaSummaryAggMode('total')"
+                                        class="px-2.5 py-1 rounded-md transition ${this.areaSummaryAggMode === 'total' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}">
+                                        Total Sum
+                                    </button>
+                                </div>
+                                <div class="inline-flex bg-slate-100 border border-slate-200 rounded-lg p-0.5 text-[10px] font-bold">
+                                    <button type="button" onclick="timelineManager.setAreaSummaryMode('working')"
+                                        class="px-2.5 py-1 rounded-md transition ${this.mode === 'working' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}">
+                                        Working (Sun–Thu)
+                                    </button>
+                                    <button type="button" onclick="timelineManager.setAreaSummaryMode('calendar')"
+                                        class="px-2.5 py-1 rounded-md transition ${this.mode === 'calendar' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}">
+                                        Calendar
+                                    </button>
+                                </div>
+                            </div>
+                            ${missingCount > 0 ? `
+                                <button type="button" id="btn-load-area-history" onclick="timelineManager.loadMissingAreaHistory()"
+                                    class="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold shadow-sm transition">
+                                    🔄 Load Missing History (${missingCount})
+                                </button>
+                            ` : ''}
+                        </div>
+                        ${n > 0 ? `
+                            <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">
+                                ${kpiCards.map(c => `
+                                    <div class="px-3 py-2 rounded-lg border ${c.cls} flex flex-col justify-between">
+                                        <span class="text-[10px] font-bold uppercase opacity-80">${escapeHtml(c.label)}</span>
+                                        <span class="text-base font-extrabold my-0.5">${escapeHtml(c.val)}</span>
+                                        <span class="text-[9px] opacity-75 truncate" title="${escapeHtml(c.sub)}">${escapeHtml(c.sub)}</span>
+                                    </div>
+                                `).join('')}
+                            </div>
+                            ${barHtml}
+                        ` : `
+                            <div class="text-center py-4 text-xs text-slate-500">
+                                No cached state history for the stories in this area yet. Click <b>Load Missing History</b> (with Azure PAT) or open a story to load its timeline.
+                            </div>
+                        `}
+                    </div>
+                ` : ''}
+            </div>
+        `;
     }
 };
 
@@ -2852,6 +3074,12 @@ const ui = {
         }).join('');
         html += `</div>`;
         container.innerHTML = html;
+
+        const allSelected = selectedAreas.length === areas.length;
+        timelineManager.renderAreaSummary(
+            [...filteredRegular, ...filteredBacklog],
+            allSelected ? [] : selectedAreas
+        );
     },
     generateWeeklyReport() {
         const filterSelect = document.getElementById('kanban-ba-filter');
