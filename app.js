@@ -35,6 +35,7 @@ let db = {
     vacations: [],
     holidays: [],
     deliveryLogs: [],
+    deliveryPresets: [],
     currentStories: [],
     customTags: [],
     backlogStories: [],
@@ -558,6 +559,7 @@ const auth = {
                     db = remoteDb;
                     db.sha = metaData.sha;
                     if (!db.customTags) db.customTags = [];
+                    if (!Array.isArray(db.deliveryPresets)) db.deliveryPresets = [];
                     if (!db.backlogStories) db.backlogStories = [];
                     if (!db.areaComments) db.areaComments = [];
                     if (!db.standupCommentsStore) db.standupCommentsStore = {};
@@ -690,6 +692,7 @@ const dataProcessor = {
         if (response.ok) {
             db = await response.json();
             if (!db.customTags) db.customTags = [];
+            if (!Array.isArray(db.deliveryPresets)) db.deliveryPresets = [];
             if (!db.backlogStories) db.backlogStories = [];
             if (!db.areaComments) db.areaComments = [];
             if (!db.standupCommentsStore) db.standupCommentsStore = {};
@@ -1985,6 +1988,324 @@ const timelineManager = {
 // =================================================================
 // UI RENDERING (UPDATED WITH NEW CLASSES & LIGHT BACKGROUNDS)
 // =================================================================
+// =================================================================
+// DELIVERY QUICK HELPER
+// =================================================================
+const deliveryHelper = {
+    DEFAULT_PREFIXES: [
+        { value: 'تم التسليم ل', label: 'تم التسليم لـ' },
+        { value: 'تم التسليم على ', label: 'تم التسليم على' },
+        { value: 'تم الارسال ل', label: 'تم الارسال لـ' },
+        { value: 'تم الارسال على ', label: 'تم الارسال على' },
+        { value: '', label: 'نص حر' }
+    ],
+    DEFAULT_CHANNELS: [
+        { value: 'عبر الواتساب', label: 'عبر الواتساب' },
+        { value: '', label: 'بدون وسيلة' },
+        { value: 'عبر الايميل', label: 'عبر الايميل' },
+        { value: 'على الجروب', label: 'على الجروب' }
+    ],
+    DEFAULT_RECIPIENTS: [
+        'جروب المانيجمنت',
+        'الاء',
+        'ايمن',
+        'كمال',
+        'رامي',
+        'عرفة',
+        'فرغلي',
+        'عبدالرحمن منصور',
+        'عبدالرحمن',
+        'حاتم',
+        'عمرو علي',
+        'ندا',
+        'سعيد',
+        'هيثم',
+        'مختار'
+    ],
+    QUICK_NOTES: [
+        { label: 'لا يوجد تسليم', text: 'لا يوجد تسليم' },
+        { label: 'تقفيل متأخر', text: 'تقفيل متاخر - خلصان من فتره' },
+        { label: 'old', text: 'old' }
+    ],
+    activeStoryId: null,
+    defaultPrefix: 'تم التسليم ل',
+    defaultChannel: 'عبر الواتساب',
+
+    isGroupName(name) {
+        const clean = String(name || '').trim().toLowerCase();
+        return clean.includes('جروب') || clean.includes('group');
+    },
+
+    getCustomRecipients() {
+        return Array.isArray(db.deliveryPresets)
+            ? db.deliveryPresets.map(r => String(r || '').trim()).filter(Boolean)
+            : [];
+    },
+
+    getRecipients() {
+        const seen = new Set();
+        const result = [];
+        [...this.getCustomRecipients(), ...this.DEFAULT_RECIPIENTS].forEach(name => {
+            const clean = name.trim();
+            if (clean && !seen.has(clean)) {
+                seen.add(clean);
+                result.push(clean);
+            }
+        });
+        return result;
+    },
+
+    getLastDeliveryText() {
+        try {
+            const stored = localStorage.getItem('last_delivery_text');
+            if (stored && stored.trim()) return stored.trim();
+        } catch (e) {}
+        if (Array.isArray(db.deliveryLogs) && db.deliveryLogs.length > 0) {
+            const last = db.deliveryLogs[db.deliveryLogs.length - 1];
+            if (last && last.to) return String(last.to).trim();
+        }
+        return '';
+    },
+
+    setLastDeliveryText(text) {
+        if (!text || !text.trim()) return;
+        try {
+            localStorage.setItem('last_delivery_text', text.trim());
+        } catch (e) {}
+    },
+
+    buildMessage(prefix, recipient, channel) {
+        const r = String(recipient || '').trim();
+        if (!r) return '';
+        if (!prefix) return r;
+        const p = String(prefix);
+        const c = String(channel || '').trim();
+        const joined = `${p}${r}`;
+        return c ? `${joined} ${c}` : joined;
+    },
+
+    setActiveStory(id) {
+        this.activeStoryId = id ? String(id) : null;
+        const badge = document.getElementById('delivery-active-story-badge');
+        if (badge) {
+            badge.textContent = this.activeStoryId ? `#${this.activeStoryId}` : '—';
+        }
+        document.querySelectorAll('.delivery-pending-card').forEach(card => {
+            if (card.dataset.storyId === this.activeStoryId) {
+                card.classList.add('ring-2', 'ring-google-blue/40');
+            } else {
+                card.classList.remove('ring-2', 'ring-google-blue/40');
+            }
+        });
+    },
+
+    resolveTargetStoryId() {
+        if (this.activeStoryId && document.getElementById(`to-${this.activeStoryId}`)) {
+            return this.activeStoryId;
+        }
+        const firstCard = document.querySelector('.delivery-pending-card');
+        if (firstCard && firstCard.dataset.storyId) {
+            this.setActiveStory(firstCard.dataset.storyId);
+            return firstCard.dataset.storyId;
+        }
+        return null;
+    },
+
+    updateDatalist() {
+        const dl = document.getElementById('delivery-recipients-datalist');
+        if (!dl) return;
+        dl.innerHTML = this.getRecipients()
+            .map(name => `<option value="${escapeHtml(name)}"></option>`)
+            .join('');
+    },
+
+    renderQuickBar(pendingStories) {
+        const bar = document.getElementById('delivery-quick-bar');
+        if (!bar) return;
+        const isAdmin = currentUser && currentUser.role === 'admin';
+        if (!isAdmin || pendingStories.length === 0) {
+            bar.classList.add('hidden');
+            bar.innerHTML = '';
+            return;
+        }
+
+        this.updateDatalist();
+        if (!this.activeStoryId || !pendingStories.some(s => String(s.id) === String(this.activeStoryId))) {
+            this.activeStoryId = String(pendingStories[0].id);
+        }
+
+        const lastText = this.getLastDeliveryText();
+        const customSet = new Set(this.getCustomRecipients());
+        const recipients = this.getRecipients();
+
+        bar.className = 'card p-4 border border-google-blue/30 bg-white space-y-3';
+        bar.setAttribute('dir', 'rtl');
+        bar.innerHTML = `
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 pb-2.5">
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="font-bold text-slate-800 text-sm">⚡ مساعد التسليم السريع</span>
+                    <span class="text-[11px] bg-google-blue-light text-google-blue px-2 py-0.5 rounded-full font-bold">
+                        الكارت المحدد: <span id="delivery-active-story-badge" dir="ltr">#${escapeHtml(this.activeStoryId)}</span>
+                    </span>
+                </div>
+                <div class="flex flex-wrap items-center gap-2 text-xs">
+                    <label class="text-gray-500 font-medium">البداية:</label>
+                    <select id="delivery-global-prefix" onchange="deliveryHelper.defaultPrefix = this.value" class="form-input form-input-sm w-auto py-1 px-2 text-xs">
+                        ${this.DEFAULT_PREFIXES.map(p => `<option value="${escapeHtml(p.value)}" ${this.defaultPrefix === p.value ? 'selected' : ''}>${escapeHtml(p.label)}</option>`).join('')}
+                    </select>
+                    <label class="text-gray-500 font-medium">الوسيلة:</label>
+                    <select id="delivery-global-channel" onchange="deliveryHelper.defaultChannel = this.value" class="form-input form-input-sm w-auto py-1 px-2 text-xs">
+                        ${this.DEFAULT_CHANNELS.map(c => `<option value="${escapeHtml(c.value)}" ${this.defaultChannel === c.value ? 'selected' : ''}>${escapeHtml(c.label)}</option>`).join('')}
+                    </select>
+                </div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-1.5">
+                <span class="text-[11px] font-bold text-gray-400 ml-1">المستلمون:</span>
+                ${recipients.map(name => {
+                    const isGroup = this.isGroupName(name);
+                    const isCustom = customSet.has(name);
+                    const chipStyle = isGroup
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                        : 'bg-google-blue-light/60 text-google-blue border-google-blue/20 hover:bg-google-blue-light';
+                    return `
+                        <span class="inline-flex items-center rounded-full border ${chipStyle} text-xs font-medium transition-all overflow-hidden">
+                            <button type="button" onclick="deliveryHelper.applyPreset(decodeURIComponent('${encodeURIComponent(name)}'), false)" class="px-2.5 py-1 hover:font-semibold">
+                                ${isGroup ? '👥 ' : ''}${escapeHtml(name)}
+                            </button>
+                            ${isCustom ? `<button type="button" title="حذف من القائمة" onclick="deliveryHelper.removeRecipient(decodeURIComponent('${encodeURIComponent(name)}'))" class="pl-2 pr-1 py-1 text-red-400 hover:text-red-600 font-bold text-[11px]">×</button>` : ''}
+                        </span>
+                    `;
+                }).join('')}
+                <div class="inline-flex items-center gap-1 mr-1">
+                    <input id="delivery-new-recipient" type="text" placeholder="+ اسم جديد..." onkeydown="if(event.key==='Enter'){event.preventDefault();deliveryHelper.addRecipient();}" class="form-input form-input-sm w-28 py-1 px-2 text-xs rounded-full">
+                    <button type="button" onclick="deliveryHelper.addRecipient()" class="px-2.5 py-1 rounded-full bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-bold">إضافة</button>
+                </div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-gray-50">
+                <span class="text-[11px] font-bold text-gray-400 ml-1">اختصارات سريعة:</span>
+                ${this.QUICK_NOTES.map(note => `
+                    <button type="button" onclick="deliveryHelper.applyPreset(decodeURIComponent('${encodeURIComponent(note.text)}'), true)" class="px-2.5 py-1 rounded-full border border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100 text-xs font-medium transition-all">
+                        ${escapeHtml(note.label)}
+                    </button>
+                `).join('')}
+                ${lastText ? `
+                    <button type="button" onclick="deliveryHelper.applyLast()" class="px-2.5 py-1 rounded-full border border-purple-200 bg-purple-50 text-purple-700 hover:bg-purple-100 text-xs font-semibold transition-all mr-auto" title="${escapeHtml(lastText)}">
+                        ↺ نفس آخر تسليم: <span class="font-normal">${escapeHtml(lastText.length > 28 ? lastText.slice(0, 28) + '...' : lastText)}</span>
+                    </button>
+                ` : ''}
+            </div>
+        `;
+    },
+
+    onBuilderChange(id, source = '') {
+        const prefixEl = document.getElementById(`prefix-${id}`);
+        const nameEl = document.getElementById(`recipient-${id}`);
+        const channelEl = document.getElementById(`channel-${id}`);
+        const finalEl = document.getElementById(`to-${id}`);
+        if (!prefixEl || !nameEl || !channelEl || !finalEl) return;
+
+        const nameVal = nameEl.value.trim();
+        if (source === 'recipient' && this.isGroupName(nameVal)) {
+            if (prefixEl.value === 'تم التسليم ل') prefixEl.value = 'تم التسليم على ';
+            if (prefixEl.value === 'تم الارسال ل') prefixEl.value = 'تم الارسال على ';
+            if (channelEl.value === 'عبر الواتساب') channelEl.value = '';
+        }
+
+        const built = this.buildMessage(prefixEl.value, nameVal, channelEl.value);
+        finalEl.value = built;
+        this.setActiveStory(id);
+    },
+
+    applyPreset(value, isNote = false) {
+        const targetId = this.resolveTargetStoryId();
+        if (!targetId) return ui.showToast('لا توجد كروت بانتظار التسليم حالياً.', 'error');
+
+        const prefixEl = document.getElementById(`prefix-${targetId}`);
+        const nameEl = document.getElementById(`recipient-${targetId}`);
+        const channelEl = document.getElementById(`channel-${targetId}`);
+        const finalEl = document.getElementById(`to-${targetId}`);
+        if (!finalEl) return;
+
+        if (isNote) {
+            if (prefixEl) prefixEl.value = '';
+            if (nameEl) nameEl.value = value;
+            if (channelEl) channelEl.value = '';
+            finalEl.value = value;
+        } else {
+            const isGroup = this.isGroupName(value);
+            const prefix = isGroup
+                ? (this.defaultPrefix.includes('الارسال') ? 'تم الارسال على ' : 'تم التسليم على ')
+                : this.defaultPrefix;
+            const channel = isGroup ? '' : this.defaultChannel;
+
+            if (prefixEl) prefixEl.value = prefix;
+            if (nameEl) nameEl.value = value;
+            if (channelEl) channelEl.value = channel;
+            finalEl.value = this.buildMessage(prefix, value, channel);
+        }
+
+        finalEl.focus();
+        finalEl.classList.add('ring-2', 'ring-google-green');
+        setTimeout(() => finalEl.classList.remove('ring-2', 'ring-google-green'), 900);
+    },
+
+    applyLast(id = null) {
+        const text = this.getLastDeliveryText();
+        if (!text) return ui.showToast('لا يوجد تسليم سابق لاستخدامه.', 'error');
+        const targetId = id || this.resolveTargetStoryId();
+        if (!targetId) return;
+        const finalEl = document.getElementById(`to-${targetId}`);
+        if (!finalEl) return;
+        finalEl.value = text;
+        this.setActiveStory(targetId);
+        finalEl.focus();
+        finalEl.classList.add('ring-2', 'ring-purple-400');
+        setTimeout(() => finalEl.classList.remove('ring-2', 'ring-purple-400'), 900);
+    },
+
+    handleKeydown(event, id) {
+        if (event.key === 'Enter') {
+            event.preventDefault();
+            ui.markDelivered(id);
+        }
+    },
+
+    async addRecipient() {
+        if (currentUser?.role !== 'admin') return;
+        const input = document.getElementById('delivery-new-recipient');
+        const name = (input?.value || '').trim();
+        if (!name) return;
+        if (!Array.isArray(db.deliveryPresets)) db.deliveryPresets = [];
+        if (this.getRecipients().includes(name)) {
+            return ui.showToast('الاسم موجود بالفعل في القائمة.', 'error');
+        }
+        db.deliveryPresets.unshift(name);
+        if (input) input.value = '';
+        ui.renderDelivery();
+        try {
+            await dataProcessor.saveToGitHub();
+            ui.showToast(`تمت إضافة "${name}" لقائمة التسليم السريع.`, 'success');
+        } catch (e) {
+            ui.showToast('تمت الإضافة محلياً لكن فشل الحفظ على GitHub: ' + e.message, 'error');
+        }
+    },
+
+    async removeRecipient(name) {
+        if (currentUser?.role !== 'admin') return;
+        if (!Array.isArray(db.deliveryPresets)) return;
+        db.deliveryPresets = db.deliveryPresets.filter(r => String(r).trim() !== String(name).trim());
+        ui.renderDelivery();
+        try {
+            await dataProcessor.saveToGitHub();
+            ui.showToast(`تم حذف "${name}".`, 'success');
+        } catch (e) {
+            ui.showToast('فشل الحفظ على GitHub: ' + e.message, 'error');
+        }
+    }
+};
+
 const ui = {
     showLoader() {
         let loader = document.getElementById('project-loader');
@@ -3301,6 +3622,15 @@ const ui = {
             return matchesSearch;
         }).reverse();
 
+        deliveryHelper.renderQuickBar(pendingStories);
+
+        const prefixOptionsHtml = deliveryHelper.DEFAULT_PREFIXES
+            .map(p => `<option value="${escapeHtml(p.value)}" ${p.value === deliveryHelper.defaultPrefix ? 'selected' : ''}>${escapeHtml(p.label)}</option>`)
+            .join('');
+        const channelOptionsHtml = deliveryHelper.DEFAULT_CHANNELS
+            .map(c => `<option value="${escapeHtml(c.value)}" ${c.value === deliveryHelper.defaultChannel ? 'selected' : ''}>${escapeHtml(c.label)}</option>`)
+            .join('');
+
         const createCardHtml = (s, isLogged) => {
             const tags = [...new Set([...(s.tags || []), ...(s.customTags || [])])];
             const tagsHtml = tags.length > 0 ? `
@@ -3312,9 +3642,10 @@ const ui = {
                     `).join('')}
                 </div>
             ` : '';
+            const isActiveCard = !isLogged && String(deliveryHelper.activeStoryId) === String(s.id);
 
             return `
-                <div class="card p-4 border-2 transition-all ${isLogged ? 'border-gray-200 shadow-none' : 'border-google-blue/30 shadow-sm hover:border-google-blue'}">
+                <div data-story-id="${escapeHtml(s.id)}" ${!isLogged && currentUser && currentUser.role === 'admin' ? `onclick="deliveryHelper.setActiveStory('${escapeHtml(s.id)}')"` : ''} class="card p-4 border-2 transition-all flex flex-col ${isLogged ? 'border-gray-200 shadow-none' : `delivery-pending-card border-google-blue/30 shadow-sm hover:border-google-blue cursor-pointer ${isActiveCard ? 'ring-2 ring-google-blue/40' : ''}`}">
                     ${tagsHtml}
                     <div class="flex justify-between items-start mb-2">
                         <span class="text-[10px] font-mono text-gray-400">#${isLogged ? s.logData.storyId : s.id}</span>
@@ -3336,9 +3667,21 @@ const ui = {
                             ` : ''}
                         </div>
                     ` : (currentUser && currentUser.role === 'admin' ? `
-                        <div class="flex gap-2 mt-auto">
-                            <input id="to-${s.id}" placeholder="اسم المستلم..." class="form-input form-input-sm flex-1">
-                            <button onclick="ui.markDelivered('${s.id}')" class="btn btn-primary text-xs">تأكيد</button>
+                        <div class="mt-auto space-y-2 pt-2 border-t border-gray-100" dir="rtl">
+                            <div class="grid grid-cols-2 gap-1.5">
+                                <select id="prefix-${s.id}" onchange="deliveryHelper.onBuilderChange('${s.id}', 'prefix')" class="form-input form-input-sm text-[11px] py-1 px-1.5 bg-gray-50">
+                                    ${prefixOptionsHtml}
+                                </select>
+                                <select id="channel-${s.id}" onchange="deliveryHelper.onBuilderChange('${s.id}', 'channel')" class="form-input form-input-sm text-[11px] py-1 px-1.5 bg-gray-50">
+                                    ${channelOptionsHtml}
+                                </select>
+                            </div>
+                            <input id="recipient-${s.id}" list="delivery-recipients-datalist" oninput="deliveryHelper.onBuilderChange('${s.id}', 'recipient')" onfocus="deliveryHelper.setActiveStory('${s.id}')" onkeydown="deliveryHelper.handleKeydown(event, '${s.id}')" placeholder="اسم المستلم أو الجروب..." class="form-input form-input-sm text-xs">
+                            <div class="flex gap-1.5">
+                                <input id="to-${s.id}" onfocus="deliveryHelper.setActiveStory('${s.id}')" onkeydown="deliveryHelper.handleKeydown(event, '${s.id}')" placeholder="النص النهائي..." class="form-input form-input-sm flex-1 text-xs bg-google-blue-light/30 border-google-blue/30">
+                                <button type="button" onclick="deliveryHelper.applyLast('${s.id}')" title="نفس آخر تسليم" class="btn btn-outline px-2 py-1 text-xs">↺</button>
+                                <button type="button" onclick="ui.markDelivered('${s.id}')" class="btn btn-primary px-3 py-1 text-xs">تأكيد</button>
+                            </div>
                         </div>
                     ` : `<div class="text-xs text-gray-400 italic mt-auto">بانتظار تأكيد التسليم من الأدمن</div>`)}
                 </div>
@@ -3361,9 +3704,19 @@ const ui = {
     },
     markDelivered(id) {
         if (currentUser.role !== 'admin') return ui.showToast("عذراً، لا تملك صلاحية تنفيذ هذا الإجراء.", "error");
-        const to = document.getElementById(`to-${id}`).value;
-        if (!to) return ui.showToast("اكتب المستلم", "error");
+        const finalInput = document.getElementById(`to-${id}`);
+        const recipientInput = document.getElementById(`recipient-${id}`);
+        let to = (finalInput?.value || '').trim();
+        if (!to && recipientInput && recipientInput.value.trim()) {
+            deliveryHelper.onBuilderChange(id, 'recipient');
+            to = (finalInput?.value || '').trim();
+        }
+        if (!to) return ui.showToast("اكتب المستلم أو اختره من المساعد السريع", "error");
+        deliveryHelper.setLastDeliveryText(to);
         db.deliveryLogs.push({ storyId: id, to, date: new Date().toLocaleDateString(), timestamp: Date.now() });
+        if (String(deliveryHelper.activeStoryId) === String(id)) {
+            deliveryHelper.activeStoryId = null;
+        }
         dataProcessor.saveToGitHub();
         this.renderDelivery();
     },
@@ -3375,6 +3728,7 @@ const ui = {
             dataProcessor.saveToGitHub().then(() => {
                 this.renderDelivery();
                 setTimeout(() => {
+                    deliveryHelper.setActiveStory(id);
                     const input = document.getElementById(`to-${id}`);
                     if (input) { input.focus(); input.classList.add('ring-2', 'ring-orange-400'); }
                 }, 100);
