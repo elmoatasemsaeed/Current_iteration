@@ -1,5 +1,5 @@
 /**
- * Configuration & Global State
+ * Configuration & Global Stat
  */
 const CONFIG = {
     REPO_NAME: "elmoatasemsaeed/Current_iteration",
