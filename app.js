@@ -1,5 +1,5 @@
 /**
- * Configuration & Global Stat
+ * Configuration & Global State
  */
 const CONFIG = {
     REPO_NAME: "elmoatasemsaeed/Current_iteration",
@@ -3702,7 +3702,7 @@ const ui = {
         `;
         container.innerHTML = html;
     },
-    markDelivered(id) {
+    async markDelivered(id) {
         if (currentUser.role !== 'admin') return ui.showToast("عذراً، لا تملك صلاحية تنفيذ هذا الإجراء.", "error");
         const finalInput = document.getElementById(`to-${id}`);
         const recipientInput = document.getElementById(`recipient-${id}`);
@@ -3712,13 +3712,48 @@ const ui = {
             to = (finalInput?.value || '').trim();
         }
         if (!to) return ui.showToast("اكتب المستلم أو اختره من المساعد السريع", "error");
+
         deliveryHelper.setLastDeliveryText(to);
-        db.deliveryLogs.push({ storyId: id, to, date: new Date().toLocaleDateString(), timestamp: Date.now() });
+        if (!db.deliveryLogs.some(l => String(l.storyId) === String(id))) {
+            db.deliveryLogs.push({ storyId: id, to, date: new Date().toLocaleDateString(), timestamp: Date.now() });
+        }
         if (String(deliveryHelper.activeStoryId) === String(id)) {
             deliveryHelper.activeStoryId = null;
         }
-        dataProcessor.saveToGitHub();
         this.renderDelivery();
+
+        const tagResult = await azureDevOps.addTagToWorkItem(id, 'PMD');
+        if (tagResult.ok) {
+            const syncLocalTags = (list) => {
+                const story = (list || []).find(s => String(s.id) === String(id));
+                if (!story) return;
+                if (!Array.isArray(story.tags)) story.tags = [];
+                if (!story.tags.some(t => String(t).trim().toLowerCase() === 'pmd')) {
+                    story.tags.push('PMD');
+                }
+            };
+            syncLocalTags(db.currentStories);
+            syncLocalTags(currentData);
+            this.renderDelivery();
+        }
+
+        try {
+            await dataProcessor.saveToGitHub();
+        } catch (e) {
+            console.error('Failed to save delivery to GitHub:', e);
+            ui.showToast('تعذر حفظ التسليم على GitHub: ' + e.message, 'error');
+        }
+
+        if (tagResult.ok) {
+            ui.showToast(
+                tagResult.alreadyExists
+                    ? `تم التسليم (Tag "PMD" موجود مسبقاً على Azure)`
+                    : `تم التسليم وإضافة Tag "PMD" على Azure ✅`,
+                "success"
+            );
+        } else {
+            ui.showToast(`تم حفظ التسليم، لكن تعذر إضافة Tag "PMD" على Azure: ${tagResult.error}`, "error");
+        }
     },
     editDelivery(id) {
         if (currentUser.role !== 'admin') return;
@@ -5283,6 +5318,66 @@ const azureDevOps = {
             });
         });
         return rows;
+    },
+
+    async addTagToWorkItem(workItemId, tagName = 'PMD') {
+        const pat = sessionStorage.getItem('az_pat');
+        if (!pat) {
+            return { ok: false, error: 'Azure PAT مفقود. الرجاء تسجيل الدخول مجدداً.' };
+        }
+
+        const cleanTag = String(tagName || '').trim();
+        if (!cleanTag) {
+            return { ok: false, error: 'اسم الـ Tag فارغ.' };
+        }
+
+        const authHeader = 'Basic ' + btoa(':' + pat);
+        const baseUrl = `https://dev.azure.com/${AZURE_CONFIG.ORG}/${AZURE_CONFIG.PROJECT}/_apis/wit/workitems/${encodeURIComponent(workItemId)}`;
+
+        try {
+            const getRes = await fetchWithTimeout(`${baseUrl}?fields=System.Tags&api-version=6.0`, {
+                headers: { 'Authorization': authHeader }
+            });
+            if (!getRes.ok) {
+                const errText = await getRes.text().catch(() => '');
+                return { ok: false, error: `HTTP ${getRes.status} عند قراءة الورك آيتم${errText ? `: ${errText.slice(0, 120)}` : ''}` };
+            }
+
+            const itemData = await getRes.json();
+            const rawTags = itemData?.fields?.['System.Tags'] || '';
+            const existingTags = rawTags
+                .split(';')
+                .map(t => t.trim())
+                .filter(Boolean);
+
+            if (existingTags.some(t => t.toLowerCase() === cleanTag.toLowerCase())) {
+                return { ok: true, alreadyExists: true, tags: existingTags };
+            }
+
+            const updatedTagsList = [...existingTags, cleanTag];
+            const patchRes = await fetchWithTimeout(`${baseUrl}?api-version=6.0`, {
+                method: 'PATCH',
+                headers: {
+                    'Authorization': authHeader,
+                    'Content-Type': 'application/json-patch+json'
+                },
+                body: JSON.stringify([
+                    { op: 'add', path: '/fields/System.Tags', value: updatedTagsList.join('; ') }
+                ])
+            });
+
+            if (!patchRes.ok) {
+                const errText = await patchRes.text().catch(() => '');
+                const hint = (patchRes.status === 401 || patchRes.status === 403)
+                    ? ' (تأكد إن الـ PAT فيه صلاحية Work Items Read & Write)'
+                    : '';
+                return { ok: false, error: `HTTP ${patchRes.status}${hint}${errText ? `: ${errText.slice(0, 120)}` : ''}` };
+            }
+
+            return { ok: true, alreadyExists: false, tags: updatedTagsList };
+        } catch (error) {
+            return { ok: false, error: error.message || 'خطأ في الاتصال بـ Azure DevOps' };
+        }
     },
 
     saveSettings() {
