@@ -1,5 +1,5 @@
 /**
- * Configuration & Global State 
+ * Configuration & Global State
  */
 const CONFIG = {
     REPO_NAME: "elmoatasemsaeed/Current_iteration",
@@ -2028,8 +2028,45 @@ const deliveryHelper = {
         { label: 'old', text: 'old' }
     ],
     activeStoryId: null,
+    selectedStoryIds: new Set(),
+    bulkComment: '',
     defaultPrefix: 'تم التسليم ل',
     defaultChannel: 'عبر الواتساب',
+
+    toggleSelectStory(id, event = null) {
+        if (event) event.stopPropagation();
+        const key = String(id);
+        if (this.selectedStoryIds.has(key)) {
+            this.selectedStoryIds.delete(key);
+        } else {
+            this.selectedStoryIds.add(key);
+        }
+        const bulkInput = document.getElementById('delivery-bulk-comment');
+        if (bulkInput) this.bulkComment = bulkInput.value;
+        ui.renderDelivery();
+    },
+
+    selectAllVisible(ids) {
+        const bulkInput = document.getElementById('delivery-bulk-comment');
+        if (bulkInput) this.bulkComment = bulkInput.value;
+        (ids || []).forEach(id => this.selectedStoryIds.add(String(id)));
+        ui.renderDelivery();
+    },
+
+    clearSelection() {
+        this.selectedStoryIds.clear();
+        this.bulkComment = '';
+        ui.renderDelivery();
+    },
+
+    syncSelectedWithPending(pendingStories) {
+        const pendingIds = new Set((pendingStories || []).map(s => String(s.id)));
+        this.selectedStoryIds.forEach(id => {
+            if (!pendingIds.has(String(id))) {
+                this.selectedStoryIds.delete(id);
+            }
+        });
+    },
 
     isGroupName(name) {
         const clean = String(name || '').trim().toLowerCase();
@@ -2130,10 +2167,13 @@ const deliveryHelper = {
         }
 
         this.updateDatalist();
+        this.syncSelectedWithPending(pendingStories);
         if (!this.activeStoryId || !pendingStories.some(s => String(s.id) === String(this.activeStoryId))) {
             this.activeStoryId = String(pendingStories[0].id);
         }
 
+        const selectedIds = Array.from(this.selectedStoryIds);
+        const isBulkMode = selectedIds.length > 0;
         const lastText = this.getLastDeliveryText();
         const customSet = new Set(this.getCustomRecipients());
         const recipients = this.getRecipients();
@@ -2144,9 +2184,15 @@ const deliveryHelper = {
             <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 pb-2.5">
                 <div class="flex flex-wrap items-center gap-2">
                     <span class="font-bold text-slate-800 text-sm">⚡ مساعد التسليم السريع</span>
-                    <span class="text-[11px] bg-google-blue-light text-google-blue px-2 py-0.5 rounded-full font-bold">
-                        الكارت المحدد: <span id="delivery-active-story-badge" dir="ltr">#${escapeHtml(this.activeStoryId)}</span>
-                    </span>
+                    ${isBulkMode ? `
+                        <span class="text-[11px] bg-google-green-light text-google-green border border-google-green/30 px-2.5 py-0.5 rounded-full font-bold">
+                            ✓ تسليم جماعي: تم تحديد ${selectedIds.length} كارت
+                        </span>
+                    ` : `
+                        <span class="text-[11px] bg-google-blue-light text-google-blue px-2 py-0.5 rounded-full font-bold">
+                            الكارت المحدد: <span id="delivery-active-story-badge" dir="ltr">#${escapeHtml(this.activeStoryId)}</span>
+                        </span>
+                    `}
                 </div>
                 <div class="flex flex-wrap items-center gap-2 text-xs">
                     <label class="text-gray-500 font-medium">البداية:</label>
@@ -2159,6 +2205,31 @@ const deliveryHelper = {
                     </select>
                 </div>
             </div>
+
+            ${isBulkMode ? `
+                <div class="bg-google-green-light/60 border border-google-green/40 rounded-lg p-3 space-y-2">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <span class="font-bold text-google-green">الكروت المحددة (${selectedIds.length}):</span>
+                            ${selectedIds.map(id => `
+                                <span class="inline-flex items-center gap-1 bg-white border border-google-green/30 text-slate-700 px-2 py-0.5 rounded-md font-mono text-[10px]" dir="ltr">
+                                    #${escapeHtml(id)}
+                                    <button type="button" onclick="deliveryHelper.toggleSelectStory('${escapeHtml(id)}', event)" class="text-red-400 hover:text-red-600 font-bold" title="إزالة">×</button>
+                                </span>
+                            `).join('')}
+                        </div>
+                        <button type="button" onclick="deliveryHelper.clearSelection()" class="text-[11px] font-bold text-gray-500 hover:text-google-red underline">
+                            إلغاء التحديد
+                        </button>
+                    </div>
+                    <div class="flex flex-col sm:flex-row gap-2">
+                        <input id="delivery-bulk-comment" type="text" value="${escapeHtml(this.bulkComment)}" oninput="deliveryHelper.bulkComment = this.value" onkeydown="if(event.key==='Enter'){event.preventDefault();ui.markDeliveredBulk();}" placeholder="اكتب كومنت التسليم المشترك أو اختر من المستلمين تحت..." class="form-input form-input-sm flex-1 bg-white border-google-green/40 text-xs">
+                        <button type="button" onclick="ui.markDeliveredBulk()" class="btn btn-success px-4 py-1.5 text-xs justify-center whitespace-nowrap">
+                            ✓ تأكيد تسليم المحددين (${selectedIds.length})
+                        </button>
+                    </div>
+                </div>
+            ` : ''}
 
             <div class="flex flex-wrap items-center gap-1.5">
                 <span class="text-[11px] font-bold text-gray-400 ml-1">المستلمون:</span>
@@ -2219,6 +2290,27 @@ const deliveryHelper = {
     },
 
     applyPreset(value, isNote = false) {
+        const bulkInput = document.getElementById('delivery-bulk-comment');
+        if (this.selectedStoryIds.size > 0 && bulkInput) {
+            let text = '';
+            if (isNote) {
+                text = value;
+            } else {
+                const isGroup = this.isGroupName(value);
+                const prefix = isGroup
+                    ? (this.defaultPrefix.includes('الارسال') ? 'تم الارسال على ' : 'تم التسليم على ')
+                    : this.defaultPrefix;
+                const channel = isGroup ? '' : this.defaultChannel;
+                text = this.buildMessage(prefix, value, channel);
+            }
+            bulkInput.value = text;
+            this.bulkComment = text;
+            bulkInput.focus();
+            bulkInput.classList.add('ring-2', 'ring-google-green');
+            setTimeout(() => bulkInput.classList.remove('ring-2', 'ring-google-green'), 900);
+            return;
+        }
+
         const targetId = this.resolveTargetStoryId();
         if (!targetId) return ui.showToast('لا توجد كروت بانتظار التسليم حالياً.', 'error');
 
@@ -2254,6 +2346,17 @@ const deliveryHelper = {
     applyLast(id = null) {
         const text = this.getLastDeliveryText();
         if (!text) return ui.showToast('لا يوجد تسليم سابق لاستخدامه.', 'error');
+
+        const bulkInput = document.getElementById('delivery-bulk-comment');
+        if (!id && this.selectedStoryIds.size > 0 && bulkInput) {
+            bulkInput.value = text;
+            this.bulkComment = text;
+            bulkInput.focus();
+            bulkInput.classList.add('ring-2', 'ring-purple-400');
+            setTimeout(() => bulkInput.classList.remove('ring-2', 'ring-purple-400'), 900);
+            return;
+        }
+
         const targetId = id || this.resolveTargetStoryId();
         if (!targetId) return;
         const finalEl = document.getElementById(`to-${targetId}`);
@@ -3642,13 +3745,21 @@ const ui = {
                     `).join('')}
                 </div>
             ` : '';
-            const isActiveCard = !isLogged && String(deliveryHelper.activeStoryId) === String(s.id);
+            const isAdmin = currentUser && currentUser.role === 'admin';
+            const isSelected = !isLogged && deliveryHelper.selectedStoryIds.has(String(s.id));
+            const isActiveCard = !isLogged && !isSelected && String(deliveryHelper.activeStoryId) === String(s.id);
 
             return `
-                <div data-story-id="${escapeHtml(s.id)}" ${!isLogged && currentUser && currentUser.role === 'admin' ? `onclick="deliveryHelper.setActiveStory('${escapeHtml(s.id)}')"` : ''} class="card p-4 border-2 transition-all flex flex-col ${isLogged ? 'border-gray-200 shadow-none' : `delivery-pending-card border-google-blue/30 shadow-sm hover:border-google-blue cursor-pointer ${isActiveCard ? 'ring-2 ring-google-blue/40' : ''}`}">
+                <div data-story-id="${escapeHtml(s.id)}" ${!isLogged && isAdmin ? `onclick="deliveryHelper.setActiveStory('${escapeHtml(s.id)}')"` : ''} class="card p-4 border-2 transition-all flex flex-col ${isLogged ? 'border-gray-200 shadow-none' : `delivery-pending-card shadow-sm cursor-pointer ${isSelected ? 'border-google-green bg-google-green-light/20 ring-2 ring-google-green/30' : `border-google-blue/30 hover:border-google-blue ${isActiveCard ? 'ring-2 ring-google-blue/40' : ''}`}`}">
                     ${tagsHtml}
-                    <div class="flex justify-between items-start mb-2">
+                    <div class="flex justify-between items-center mb-2 gap-2">
                         <span class="text-[10px] font-mono text-gray-400">#${isLogged ? s.logData.storyId : s.id}</span>
+                        ${!isLogged && isAdmin ? `
+                            <label onclick="event.stopPropagation()" class="inline-flex items-center gap-1 cursor-pointer select-none text-[10px] font-bold ${isSelected ? 'text-google-green' : 'text-gray-400 hover:text-google-blue'}" title="تحديد للتسليم الجماعي">
+                                <input type="checkbox" ${isSelected ? 'checked' : ''} onchange="deliveryHelper.toggleSelectStory('${escapeHtml(s.id)}', event)" class="w-4 h-4 accent-google-green cursor-pointer">
+                                <span>تحديد</span>
+                            </label>
+                        ` : ''}
                     </div>
                     <div class="font-bold text-slate-800 mb-4 leading-snug">${escapeHtml(s.title)}</div>
                     <span class="text-xs font-bold ${isLogged ? 'text-google-green' : 'text-google-blue italic'}">${isLogged ? '✓ تم التسليم' : '*Tested*'}</span>
@@ -3693,14 +3804,100 @@ const ui = {
             return;
         }
 
+        const isAdmin = currentUser && currentUser.role === 'admin';
+        const visiblePendingIdsJson = JSON.stringify(pendingStories.map(s => String(s.id))).replace(/"/g, '&quot;');
         let html = `
-            <div class="col-span-full mb-4"><h3 class="text-lg font-bold text-google-blue flex items-center gap-2">📦 بانتظار التسليم (${pendingStories.length})</h3></div>
+            <div class="col-span-full mb-4 flex flex-wrap items-center justify-between gap-2">
+                <h3 class="text-lg font-bold text-google-blue flex items-center gap-2">📦 بانتظار التسليم (${pendingStories.length})</h3>
+                ${isAdmin && pendingStories.length > 0 ? `
+                    <div class="flex items-center gap-2 text-xs" dir="rtl">
+                        <button type="button" onclick="deliveryHelper.selectAllVisible(${visiblePendingIdsJson})" class="btn btn-outline px-3 py-1 text-xs text-google-blue border-google-blue/40 hover:bg-google-blue-light">
+                            ☑️ تحديد الكل (${pendingStories.length})
+                        </button>
+                        ${deliveryHelper.selectedStoryIds.size > 0 ? `
+                            <button type="button" onclick="deliveryHelper.clearSelection()" class="btn btn-outline px-3 py-1 text-xs text-google-red border-google-red/30 hover:bg-google-red-light">
+                                إلغاء التحديد (${deliveryHelper.selectedStoryIds.size})
+                            </button>
+                        ` : ''}
+                    </div>
+                ` : ''}
+            </div>
             ${pendingStories.map(s => createCardHtml(s, false)).join('') || '<div class="col-span-full text-center text-gray-400 py-4">لا توجد نتائج</div>'}
             <div class="col-span-full my-8 border-t-2 border-dashed border-gray-200"></div>
             <div class="col-span-full mb-4"><h3 class="text-lg font-bold text-gray-500 flex items-center gap-2">✅ تم التسليم مؤخراً (${completedStories.length})</h3></div>
             ${completedStories.map(s => createCardHtml(s, true)).join('') || '<div class="col-span-full text-center text-gray-400 py-4">لا توجد نتائج</div>'}
         `;
         container.innerHTML = html;
+    },
+    async markDeliveredBulk() {
+        if (currentUser.role !== 'admin') return ui.showToast("عذراً، لا تملك صلاحية تنفيذ هذا الإجراء.", "error");
+        const ids = Array.from(deliveryHelper.selectedStoryIds);
+        if (ids.length === 0) return ui.showToast("اختر كارت واحد على الأقل للتسليم الجماعي", "error");
+
+        const bulkInput = document.getElementById('delivery-bulk-comment');
+        const to = (bulkInput?.value || deliveryHelper.bulkComment || '').trim();
+        if (!to) return ui.showToast("اكتب كومنت التسليم أو اختر مستلم من المساعد السريع", "error");
+
+        deliveryHelper.setLastDeliveryText(to);
+        const nowDate = new Date().toLocaleDateString();
+        const nowTs = Date.now();
+        let addedCount = 0;
+
+        ids.forEach(id => {
+            if (!db.deliveryLogs.some(l => String(l.storyId) === String(id))) {
+                db.deliveryLogs.push({ storyId: id, to, date: nowDate, timestamp: nowTs });
+                addedCount++;
+            }
+            if (String(deliveryHelper.activeStoryId) === String(id)) {
+                deliveryHelper.activeStoryId = null;
+            }
+        });
+
+        deliveryHelper.selectedStoryIds.clear();
+        deliveryHelper.bulkComment = '';
+        this.renderDelivery();
+
+        const syncLocalTags = (list, targetId) => {
+            const story = (list || []).find(s => String(s.id) === String(targetId));
+            if (!story) return;
+            if (!Array.isArray(story.tags)) story.tags = [];
+            if (!story.tags.some(t => String(t).trim().toLowerCase() === 'pmd')) {
+                story.tags.push('PMD');
+            }
+        };
+
+        const tagResults = await Promise.all(
+            ids.map(async id => ({
+                id,
+                result: await azureDevOps.addTagToWorkItem(id, 'PMD')
+            }))
+        );
+
+        let tagOk = 0;
+        let tagFailed = 0;
+        tagResults.forEach(({ id, result }) => {
+            if (result.ok) {
+                tagOk++;
+                syncLocalTags(db.currentStories, id);
+                syncLocalTags(currentData, id);
+            } else {
+                tagFailed++;
+            }
+        });
+        this.renderDelivery();
+
+        try {
+            await dataProcessor.saveToGitHub();
+        } catch (e) {
+            console.error('Failed to save bulk delivery to GitHub:', e);
+            ui.showToast('تعذر حفظ التسليم الجماعي على GitHub: ' + e.message, 'error');
+        }
+
+        if (tagFailed === 0) {
+            ui.showToast(`تم تسليم ${addedCount} كارت وإضافة Tag "PMD" على Azure ✅`, "success");
+        } else {
+            ui.showToast(`تم تسليم ${addedCount} كارت | Azure PMD: نجح ${tagOk}، فشل ${tagFailed}`, "error");
+        }
     },
     async markDelivered(id) {
         if (currentUser.role !== 'admin') return ui.showToast("عذراً، لا تملك صلاحية تنفيذ هذا الإجراء.", "error");
