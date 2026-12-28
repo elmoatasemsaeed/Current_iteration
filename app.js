@@ -3770,258 +3770,701 @@ const ui = {
             });
         }
     },
-    renderWorkload() {
-        const container = document.getElementById('workload-container');
-        if (!container) return;
-        const nonBacklog = currentData.filter(s => !isBacklogStory(s));
-        const areaGroups = {};
-        const MAX_HOURS = 65;
-        const globalTaskWorkers = new Set();
-        nonBacklog.forEach(story => {
-            const activeTasks = (story.tasks || []).filter(t => t['State'] !== 'To Be Reviewed' && t['State'] !== 'Closed' && parseFloat(t['Original Estimation'] || 0) > 0);
-            activeTasks.forEach(t => {
-                const worker = (t['Activity'] === 'Testing') ? story.tester : story.assignedTo;
-                if (worker && worker !== "Unassigned") globalTaskWorkers.add(worker);
-            });
-        });
-        const supportWorkersGlobal = new Set();
-        const bugWorkersGlobal = new Set();
-        nonBacklog.forEach(story => {
-            if (story.type === 'Support log' && story.state !== 'Tested' && story.state !== 'Closed') {
-                if (story.assignedTo && story.assignedTo !== "Unassigned") supportWorkersGlobal.add(story.assignedTo);
-                if (story.tester && story.tester !== "Unassigned") supportWorkersGlobal.add(story.tester);
-            }
-        });
-        nonBacklog.forEach(story => {
-            if (story.bugs && story.bugs.length > 0) {
-                story.bugs.forEach(bug => {
-                    if (['New', 'Active'].includes(bug['State'])) {
-                        const worker = bug['Assigned To'];
-                        if (worker && worker !== "Unassigned") bugWorkersGlobal.add(worker);
-                    }
+    workloadViewMode: 'person',
+    setWorkloadView(mode) {
+        this.workloadViewMode = mode === 'area' ? 'area' : 'person';
+        const btnPerson = document.getElementById('wl-view-person');
+        const btnArea = document.getElementById('wl-view-area');
+        if (btnPerson && btnArea) {
+            const activeCls = 'px-3 py-1.5 rounded-lg text-xs font-bold transition-all bg-white text-google-blue shadow-sm';
+            const idleCls = 'px-3 py-1.5 rounded-lg text-xs font-bold transition-all text-gray-600 hover:text-gray-800';
+            btnPerson.className = this.workloadViewMode === 'person' ? activeCls : idleCls;
+            btnArea.className = this.workloadViewMode === 'area' ? activeCls : idleCls;
+        }
+        this.renderWorkload();
+    },
+    setWorkloadStatusFilter(status) {
+        const el = document.getElementById('wl-status-filter');
+        if (!el) return;
+        el.value = el.value === status ? 'all' : status;
+        this.renderWorkload();
+    },
+    getNextWorkingDays(count) {
+        const days = [];
+        const d = new Date();
+        d.setHours(12, 0, 0, 0);
+        let guard = 0;
+        while (days.length < count && guard < 60) {
+            guard++;
+            const dayOfWeek = d.getDay();
+            const dateStr = d.toISOString().split('T')[0];
+            const isWeekend = CONFIG.WEEKEND.includes(dayOfWeek);
+            const isHoliday = db.holidays && db.holidays.includes(dateStr);
+            if (!isWeekend && !isHoliday) {
+                days.push({
+                    date: new Date(d),
+                    dateStr,
+                    dayLabel: d.toLocaleDateString('en-US', { weekday: 'short' }),
+                    shortDate: d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })
                 });
             }
-        });
-        nonBacklog.forEach(story => {
-            const area = story.area || "General Business Area";
-            if (!areaGroups[area]) areaGroups[area] = { developers: {}, testers: {}, allDevsInArea: new Set(), allTestersInArea: new Set(), activeDevStories: {}, activeTesterStories: {} };
-            if (story.assignedTo && story.assignedTo !== "Unassigned") areaGroups[area].allDevsInArea.add(story.assignedTo);
-            if (story.tester && story.tester !== "Unassigned") areaGroups[area].allTestersInArea.add(story.tester);
-            const isActiveStory = story.state !== 'Tested' && story.state !== 'Closed';
-            if (isActiveStory && (story.type === 'User Story' || story.type === 'CR')) {
-                if (story.assignedTo && story.assignedTo !== "Unassigned") areaGroups[area].activeDevStories[story.assignedTo] = (areaGroups[area].activeDevStories[story.assignedTo] || 0) + 1;
-                if (story.tester && story.tester !== "Unassigned") areaGroups[area].activeTesterStories[story.tester] = (areaGroups[area].activeTesterStories[story.tester] || 0) + 1;
-            }
-            const activeDevTasks = (story.tasks || []).filter(t => ["Development", "DB Modification"].includes(t['Activity']) && t['State'] !== 'To Be Reviewed' && t['State'] !== 'Closed');
-            const dHours = activeDevTasks.reduce((acc, t) => acc + parseFloat(t['Original Estimation'] || 0), 0);
-            if (dHours > 0) areaGroups[area].developers[story.assignedTo] = (areaGroups[area].developers[story.assignedTo] || 0) + dHours;
-            const activeTestTasks = (story.tasks || []).filter(t => t['Activity'] === 'Testing' && t['State'] !== 'To Be Reviewed' && t['State'] !== 'Closed');
-            const tHours = activeTestTasks.reduce((acc, t) => acc + parseFloat(t['Original Estimation'] || 0), 0);
-            if (tHours > 0) areaGroups[area].testers[story.tester] = (areaGroups[area].testers[story.tester] || 0) + tHours;
-        });
-        const renderAvailableTag = (name) => {
-            const isBusyGlobally = globalTaskWorkers.has(name);
-            return `<span class="px-3 py-1.5 bg-white border border-slate-200 text-slate-600 text-[10px] font-bold rounded-full shadow-sm hover:border-google-green hover:text-google-green transition-colors flex items-center gap-1.5">${escapeHtml(name)}${isBusyGlobally ? '<span class="text-[8px] bg-google-yellow-light text-amber-600 px-1.5 py-0.5 rounded shadow-sm font-black ring-1 ring-amber-200">BUSY</span>' : ''}</span>`;
-        };
-        const areaEntries = Object.entries(areaGroups);
-        container.innerHTML = areaEntries.map(([areaName, data], index) => {
-            const activeDevs = Object.keys(data.activeDevStories).filter(name => data.activeDevStories[name] > 0);
-            const activeDevsCount = activeDevs.length;
-            const storiesInArea = nonBacklog.filter(s => (s.area || "General Business Area") === areaName);
-            const testerStoriesCount = {};
-            storiesInArea.forEach(s => {
-                const isRelevant = s.state === 'Resolved' || s.state === 'Active' || s.state === 'Active - With Bugs';
-                if (isRelevant && s.tester && s.tester !== "Unassigned") testerStoriesCount[s.tester] = (testerStoriesCount[s.tester] || 0) + 1;
-            });
-            const activeTesters = Object.keys(testerStoriesCount).filter(name => testerStoriesCount[name] > 0);
-            const activeTestersCount = activeTesters.length;
-            const devWipLimit = activeDevsCount * 2;
-            const testerWipLimit = activeTestersCount * 2;
-            const devActiveCount = storiesInArea.filter(s => s.state === 'Active' || s.state === 'Active - With Bugs').length;
-            const resolvedStoriesCount = storiesInArea.filter(s => s.state === 'Resolved').length;
-            const devWipUsage = devWipLimit > 0 ? Math.min((devActiveCount / devWipLimit) * 100, 100) : 0;
-            const testerWipUsage = testerWipLimit > 0 ? Math.min((resolvedStoriesCount / testerWipLimit) * 100, 100) : 0;
-            const allWorkers = new Set([...data.allDevsInArea, ...data.allTestersInArea]);
-            const supportWorkersInArea = [];
-            const bugWorkersInArea = [];
-            allWorkers.forEach(worker => {
-                if (supportWorkersGlobal.has(worker)) supportWorkersInArea.push(worker);
-                else if (bugWorkersGlobal.has(worker)) bugWorkersInArea.push(worker);
-            });
-            const availableDevs = [...data.allDevsInArea].filter(name => !data.developers[name]).filter(name => !supportWorkersGlobal.has(name) && !bugWorkersGlobal.has(name));
-            const availableTesters = [...data.allTestersInArea].filter(name => !data.testers[name]).filter(name => !supportWorkersGlobal.has(name) && !bugWorkersGlobal.has(name));
-            const finalAvailableDevs = availableDevs.filter(name => !availableTesters.includes(name));
-            return `
-                <div class="mb-16 bg-white rounded-[3rem] shadow-2xl shadow-slate-200/50 overflow-hidden border border-slate-100 cursor-move transition-all duration-300 hover:shadow-google-blue/10" draggable="true" ondragstart="ui.handleAreaDragStart(event, ${index})" ondragover="ui.handleAreaDragOver(event)" ondrop="ui.handleAreaDrop(event, ${index})">
-                    <div class="bg-gradient-to-r from-slate-800 to-slate-900 p-6 px-10 flex justify-between items-center pointer-events-none">
-                        <div>
-                            <h2 class="text-2xl font-black text-white tracking-tight flex items-center gap-3"><span class="w-4 h-4 bg-google-blue rounded-full shadow-[0_0_10px_rgba(99,102,241,0.8)]"></span>${escapeHtml(areaName)}</h2>
-                            <p class="text-slate-400 text-[10px] uppercase tracking-[0.2em] font-bold mt-1">Resource Allocation & Availability</p>
-                        </div>
-                        <i class="fas fa-grip-vertical text-slate-600 text-xl"></i>
-                    </div>
-                    <div class="px-10 py-3 bg-slate-50/80 border-b border-slate-200 space-y-1.5">
-                        <div class="flex items-center gap-2 text-xs">
-                            <span class="font-bold text-slate-600 w-24">Dev WIP (Active):</span>
-                            <span class="font-mono font-black text-google-blue w-10">${devWipLimit}</span>
-                            <span class="font-mono font-black ${devActiveCount > devWipLimit ? 'text-google-red' : 'text-slate-700'} w-10">${devActiveCount}</span>
-                            <div class="flex-1 h-1.5 bg-gray-200 rounded-full overflow-hidden"><div class="${devWipUsage > 80 ? 'bg-google-yellow' : 'bg-google-green'} h-full rounded-full transition-all duration-1000" style="width: ${devWipUsage}%"></div></div>
-                            <span class="text-[10px] text-slate-400 font-mono w-10">${Math.round(devWipUsage)}%</span>
-                        </div>
-                        <div class="flex items-center gap-2 text-xs">
-                            <span class="font-bold text-slate-600 w-24">QA WIP (Resolved):</span>
-                            <span class="font-mono font-black text-purple-700 w-10">${testerWipLimit}</span>
-                            <span class="font-mono font-black ${resolvedStoriesCount > testerWipLimit ? 'text-google-red' : 'text-slate-700'} w-10">${resolvedStoriesCount}</span>
-                            <div class="flex-1 h-1.5 bg-gray-200 rounded-full overflow-hidden"><div class="${testerWipUsage > 80 ? 'bg-google-yellow' : 'bg-purple-500'} h-full rounded-full transition-all duration-1000" style="width: ${testerWipUsage}%"></div></div>
-                            <span class="text-[10px] text-slate-400 font-mono w-10">${Math.round(testerWipUsage)}%</span>
-                        </div>
-                        <div class="text-[10px] text-slate-400 pt-0.5"><span class="font-bold">${activeDevsCount}</span> Devs · <span class="font-bold">${activeTestersCount}</span> Testers</div>
-                    </div>
-                    <div class="p-10 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-8 pointer-events-none">
-                        <div class="space-y-6">
-                            <div class="flex items-center gap-2 pb-2 border-b-2 border-google-blue/30"><i class="fas fa-code text-google-blue"></i><h3 class="text-slate-800 font-black text-sm uppercase">Active Developers</h3></div>
-                            ${this.generateStaffBarsWithCount(data.developers, 'google-blue', MAX_HOURS, data.activeDevStories)}
-                        </div>
-                        <div class="space-y-6">
-                            <div class="flex items-center gap-2 pb-2 border-b-2 border-google-green/30"><i class="fas fa-vial text-google-green"></i><h3 class="text-slate-800 font-black text-sm uppercase">Active Testers</h3></div>
-                            ${this.generateStaffBarsWithCount(data.testers, 'google-green', MAX_HOURS, data.activeTesterStories)}
-                        </div>
-                        <div class="space-y-6">
-                            <div>
-                                <div class="flex items-center gap-2 pb-2 border-b-2 border-amber-200"><i class="fas fa-headset text-amber-600"></i><h3 class="text-slate-800 font-black text-sm uppercase">Working On Support</h3></div>
-                                <div class="space-y-3 mt-3">
-                                    ${supportWorkersInArea.length > 0 ? supportWorkersInArea.map(worker => `
-                                        <div class="flex items-center justify-between p-3 bg-google-yellow-light rounded-xl border border-amber-200">
-                                            <div class="flex items-center gap-3"><div class="w-8 h-8 rounded-full bg-white flex items-center justify-center text-amber-600 font-bold text-xs border border-amber-200">${escapeHtml(worker.charAt(0))}</div><div><div class="text-xs font-bold text-slate-700">${escapeHtml(worker)}</div><div class="text-[9px] text-amber-600 uppercase font-bold">Support</div></div></div>
-                                            <span class="text-[10px] bg-amber-200 text-amber-800 px-2 py-0.5 rounded-full font-bold">Active</span>
-                                        </div>
-                                    `).join('') : '<div class="text-slate-400 text-xs italic p-4 text-center">No active support</div>'}
-                                </div>
-                            </div>
-                            <div>
-                                <div class="flex items-center gap-2 pb-2 border-b-2 border-rose-200"><i class="fas fa-bug text-rose-600"></i><h3 class="text-slate-800 font-black text-sm uppercase">Working On Bugs</h3></div>
-                                <div class="space-y-3 mt-3">
-                                    ${bugWorkersInArea.length > 0 ? bugWorkersInArea.map(worker => `
-                                        <div class="flex items-center justify-between p-3 bg-google-red-light rounded-xl border border-rose-200">
-                                            <div class="flex items-center gap-3"><div class="w-8 h-8 rounded-full bg-white flex items-center justify-center text-rose-600 font-bold text-xs border border-rose-200">${escapeHtml(worker.charAt(0))}</div><div><div class="text-xs font-bold text-slate-700">${escapeHtml(worker)}</div><div class="text-[9px] text-rose-600 uppercase font-bold">Bugs</div></div></div>
-                                            <span class="text-[10px] bg-rose-200 text-rose-800 px-2 py-0.5 rounded-full font-bold">Active</span>
-                                        </div>
-                                    `).join('') : '<div class="text-slate-400 text-xs italic p-4 text-center">No active bugs</div>'}
-                                </div>
-                            </div>
-                        </div>
-                        <div class="bg-slate-50 rounded-3xl p-6 border-2 border-dashed border-slate-200">
-                            <div class="flex items-center gap-2 mb-4"><div class="w-8 h-8 rounded-full bg-google-green-light flex items-center justify-center text-google-green"><i class="fas fa-user-check text-xs"></i></div><h3 class="text-slate-800 font-black text-sm uppercase">Available For Tasks</h3></div>
-                            <div class="mb-5"><p class="text-[9px] font-bold text-google-blue uppercase mb-2 tracking-widest flex items-center gap-2"><i class="fas fa-code text-[10px]"></i> Developers</p><div class="flex flex-wrap gap-2">${finalAvailableDevs.length > 0 ? finalAvailableDevs.map(name => renderAvailableTag(name)).join('') : '<span class="text-[10px] text-slate-300 italic">No available developers</span>'}</div></div>
-                            <div><p class="text-[9px] font-bold text-purple-600 uppercase mb-2 tracking-widest flex items-center gap-2"><i class="fas fa-vial text-[10px]"></i> Testers</p><div class="flex flex-wrap gap-2">${availableTesters.length > 0 ? availableTesters.map(name => renderAvailableTag(name)).join('') : '<span class="text-[10px] text-slate-300 italic">No available testers</span>'}</div></div>
-                        </div>
-                    </div>
-                </div>
-            `;
-        }).join('');
-        const activeTab = document.querySelector('.tab-content.active');
-        if (activeTab && activeTab.id === 'tab-workload') {
-            const allFreeDevs = [];
-            areaEntries.forEach(([areaName, data]) => {
-                const freeDevsInArea = [...data.allDevsInArea].filter(name => !data.developers[name]).filter(name => !supportWorkersGlobal.has(name)).filter(name => !bugWorkersGlobal.has(name)).filter(name => !globalTaskWorkers.has(name)).filter(name => !data.allTestersInArea.has(name));
-                if (freeDevsInArea.length > 0) allFreeDevs.push({ area: areaName, devs: freeDevsInArea });
-            });
-            if (allFreeDevs.length > 0) this.showFreeDevelopersPopup(allFreeDevs);
+            d.setDate(d.getDate() + 1);
         }
+        return days;
     },
-    generateStaffBarsWithCount(staffData, color, max, storyCounts) {
-    const entries = Object.entries(staffData);
-    if (entries.length === 0) return `<div class="text-gray-300 text-sm italic">No active tasks</div>`;
+    countWorkingDaysUntil(targetDate, personName) {
+        if (!(targetDate instanceof Date) || isNaN(targetDate)) return 0;
+        const start = new Date();
+        start.setHours(12, 0, 0, 0);
+        const end = new Date(targetDate);
+        end.setHours(12, 0, 0, 0);
+        if (end <= start) return 0;
+        let count = 0;
+        const cur = new Date(start);
+        cur.setDate(cur.getDate() + 1);
+        let guard = 0;
+        while (cur <= end && guard < 120) {
+            guard++;
+            if (dateEngine.isWorkDay(cur, personName)) count++;
+            cur.setDate(cur.getDate() + 1);
+        }
+        return count;
+    },
+    formatFreeDateLabel(freeDate, workingDaysLeft) {
+        if (!(freeDate instanceof Date) || isNaN(freeDate)) return 'TBD';
+        const today = new Date();
+        today.setHours(12, 0, 0, 0);
+        const target = new Date(freeDate);
+        target.setHours(12, 0, 0, 0);
+        const dayStr = target.toLocaleDateString('en-US', { weekday: 'short' });
+        const dateStr = target.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
+        if (workingDaysLeft <= 0) return `Today (${dayStr})`;
+        if (workingDaysLeft === 1) return `Tomorrow (${dayStr}, ${dateStr})`;
+        return `${dayStr}, ${dateStr} (${workingDaysLeft}d)`;
+    },
+    buildWorkloadData() {
+        const nonBacklog = currentData.filter(s => !isBacklogStory(s));
+        const peopleMap = new Map();
+        const allAreasSet = new Set();
+        const todayNoon = new Date();
+        todayNoon.setHours(12, 0, 0, 0);
+        const todayStr = todayNoon.toISOString().split('T')[0];
+        const workHoursPerDay = CONFIG.WORKING_HOURS || 5;
 
-    // ✅ خريطة بأكواد الألوان المضمونة بدلاً من الكلاسات
-    const colorMap = {
-        'google-blue': '#3b82f6',   // أزرق
-        'google-green': '#22c55e',  // أخضر
-        'google-yellow': '#eab308', // أصفر
-        'google-red': '#ef4444'     // أحمر
-    };
-    const defaultColor = colorMap[color] || '#3b82f6';
+        const getPerson = (name) => {
+            if (!name || name === 'Unassigned') return null;
+            const clean = String(name).trim();
+            if (!clean || clean === 'Unassigned') return null;
+            if (!peopleMap.has(clean)) {
+                const vacDates = (db.vacations || [])
+                    .filter(v => v.name === clean && v.date)
+                    .map(v => v.date)
+                    .sort();
+                peopleMap.set(clean, {
+                    name: clean,
+                    roles: new Set(),
+                    areas: new Set(),
+                    activeItems: [],
+                    queuedItems: [],
+                    supportItems: [],
+                    bugItems: [],
+                    openPrCount: 0,
+                    pendingReviewPrCount: 0,
+                    totalEstHours: 0,
+                    totalActualHours: 0,
+                    totalRemainingHours: 0,
+                    hasOverrun: false,
+                    hasUnestimated: false,
+                    vacationDates: vacDates,
+                    vacationSet: new Set(vacDates),
+                    onVacationToday: vacDates.includes(todayStr),
+                    upcomingVacations: vacDates.filter(d => d > todayStr).slice(0, 3),
+                    freeDate: null,
+                    workingDaysLeft: 0,
+                    status: 'free'
+                });
+            }
+            return peopleMap.get(clean);
+        };
 
-    return entries.sort((a, b) => b[1] - a[1]).map(([name, hours]) => {
-        const perc = Math.min((hours / max) * 100, 100);
-        const isOver = hours > max;
+        const seenTaskStories = new Map(); // person|storyId|role -> bool
 
-        // تحديد اللون بناءً على النسبة والحمولة
-        let barColor = defaultColor;
-        if (isOver) {
-            barColor = '#ef4444'; // أحمر (حمولة زائدة)
-        } else if (perc > 80) {
-            barColor = '#eab308'; // أصفر (حمولة عالية)
+        nonBacklog.forEach(story => {
+            const area = story.area || 'General Business Area';
+            allAreasSet.add(area);
+            const isClosedStory = story.state === 'Tested' || story.state === 'Closed';
+            const isSupport = story.type === 'Support log';
+            const isRegular = story.type === 'User Story' || story.type === 'CR';
+            const activePrs = (story.pullRequests || []).filter(pr => pr.status === 'active');
+            const pendingReviewPrs = activePrs.filter(pr =>
+                Array.isArray(pr.reviewers) && pr.reviewers.some(r => (r.vote || 0) === 0)
+            );
+
+            // Register developer & tester roles/areas even on closed stories for accurate roster
+            const devPerson = getPerson(story.assignedTo);
+            if (devPerson) {
+                devPerson.roles.add('dev');
+                devPerson.areas.add(area);
+            }
+            const qaPerson = getPerson(story.tester);
+            if (qaPerson) {
+                qaPerson.roles.add('qa');
+                qaPerson.areas.add(area);
+            }
+
+            // Open bugs assigned to anyone (check even if parent story isn't closed/tested)
+            (story.bugs || []).forEach(bug => {
+                if (['New', 'Active'].includes(bug['State'])) {
+                    const bugWorker = getPerson(bug['Assigned To']);
+                    if (!bugWorker) return;
+                    bugWorker.areas.add(area);
+                    if (!bugWorker.roles.has('qa') && !bugWorker.roles.has('dev')) bugWorker.roles.add('dev');
+                    const bugEst = parseFloat(bug['Original Estimation'] || 0);
+                    bugWorker.bugItems.push({
+                        id: bug['ID'],
+                        storyId: story.id,
+                        title: bug['Title'] || 'Untitled Bug',
+                        state: bug['State'],
+                        area,
+                        estHours: bugEst
+                    });
+                    if (bugEst > 0) {
+                        bugWorker.totalEstHours += bugEst;
+                        bugWorker.totalRemainingHours += bugEst;
+                    } else {
+                        bugWorker.hasUnestimated = true;
+                    }
+                }
+            });
+
+            if (isClosedStory) return;
+
+            const allTasks = story.tasks || [];
+            // Developer workload
+            if (devPerson) {
+                const allDevTasks = allTasks.filter(t =>
+                    ['Development', 'DB Modification'].includes(t['Activity']) &&
+                    t['State'] !== 'To Be Reviewed'
+                );
+                const activeDevTasks = allDevTasks.filter(t => t['State'] !== 'Closed');
+                const totalDevEst = allDevTasks.reduce((acc, t) => acc + parseFloat(t['Original Estimation'] || 0), 0);
+                const activeDevEst = activeDevTasks.reduce((acc, t) => acc + parseFloat(t['Original Estimation'] || 0), 0);
+                const devActual = parseFloat(story.devActualTime || 0);
+
+                if (isSupport) {
+                    const rem = totalDevEst > 0 ? Math.max(0, totalDevEst - devActual) : 0;
+                    const isOver = totalDevEst > 0 && devActual >= totalDevEst;
+                    const isUnest = totalDevEst <= 0;
+                    devPerson.supportItems.push({
+                        id: story.id,
+                        storyId: story.id,
+                        title: story.title || 'Support Log',
+                        state: story.state,
+                        area,
+                        role: 'dev',
+                        estHours: totalDevEst,
+                        actualHours: devActual,
+                        remainingHours: rem,
+                        isOverrun: isOver,
+                        isUnestimated: isUnest
+                    });
+                    if (activeDevTasks.length > 0 && totalDevEst > 0) {
+                        devPerson.totalEstHours += totalDevEst;
+                        devPerson.totalActualHours += devActual;
+                        devPerson.totalRemainingHours += rem;
+                        if (isOver) devPerson.hasOverrun = true;
+                    } else {
+                        devPerson.hasUnestimated = true;
+                    }
+                    seenTaskStories.set(`${devPerson.name}|${story.id}|dev`, true);
+                } else if (activeDevTasks.length > 0) {
+                    const rem = totalDevEst > 0 ? Math.max(0, totalDevEst - devActual) : 0;
+                    const isOver = totalDevEst > 0 && devActual >= totalDevEst;
+                    const isUnest = activeDevEst <= 0;
+                    devPerson.activeItems.push({
+                        kind: 'story',
+                        id: story.id,
+                        storyId: story.id,
+                        title: story.title || 'Untitled Story',
+                        state: story.state,
+                        area,
+                        role: 'dev',
+                        estHours: totalDevEst,
+                        actualHours: devActual,
+                        remainingHours: rem,
+                        isOverrun: isOver,
+                        isUnestimated: isUnest,
+                        openPrCount: activePrs.length,
+                        pendingReviewPrCount: pendingReviewPrs.length
+                    });
+                    devPerson.totalEstHours += totalDevEst;
+                    devPerson.totalActualHours += devActual;
+                    devPerson.totalRemainingHours += rem;
+                    devPerson.openPrCount += activePrs.length;
+                    devPerson.pendingReviewPrCount += pendingReviewPrs.length;
+                    if (isOver) devPerson.hasOverrun = true;
+                    if (isUnest) devPerson.hasUnestimated = true;
+                    seenTaskStories.set(`${devPerson.name}|${story.id}|dev`, true);
+                } else if (isRegular && !seenTaskStories.has(`${devPerson.name}|${story.id}|dev`)) {
+                    devPerson.queuedItems.push({
+                        id: story.id,
+                        storyId: story.id,
+                        title: story.title || 'Untitled Story',
+                        state: story.state,
+                        area,
+                        role: 'dev',
+                        estHours: totalDevEst,
+                        openPrCount: activePrs.length,
+                        pendingReviewPrCount: pendingReviewPrs.length
+                    });
+                }
+            }
+
+            // Tester workload
+            if (qaPerson) {
+                const allTestTasks = allTasks.filter(t =>
+                    t['Activity'] === 'Testing' &&
+                    t['State'] !== 'To Be Reviewed'
+                );
+                const activeTestTasks = allTestTasks.filter(t => t['State'] !== 'Closed');
+                const totalTestEst = allTestTasks.reduce((acc, t) => acc + parseFloat(t['Original Estimation'] || 0), 0);
+                const activeTestEst = activeTestTasks.reduce((acc, t) => acc + parseFloat(t['Original Estimation'] || 0), 0);
+                const testActual = parseFloat(story.testActualTime || 0);
+
+                if (isSupport) {
+                    // Only add as separate support item if devPerson !== qaPerson
+                    if (!devPerson || devPerson.name !== qaPerson.name) {
+                        const rem = totalTestEst > 0 ? Math.max(0, totalTestEst - testActual) : 0;
+                        const isOver = totalTestEst > 0 && testActual >= totalTestEst;
+                        const isUnest = totalTestEst <= 0;
+                        qaPerson.supportItems.push({
+                            id: story.id,
+                            storyId: story.id,
+                            title: story.title || 'Support Log',
+                            state: story.state,
+                            area,
+                            role: 'qa',
+                            estHours: totalTestEst,
+                            actualHours: testActual,
+                            remainingHours: rem,
+                            isOverrun: isOver,
+                            isUnestimated: isUnest
+                        });
+                        if (activeTestTasks.length > 0 && totalTestEst > 0) {
+                            qaPerson.totalEstHours += totalTestEst;
+                            qaPerson.totalActualHours += testActual;
+                            qaPerson.totalRemainingHours += rem;
+                            if (isOver) qaPerson.hasOverrun = true;
+                        } else {
+                            qaPerson.hasUnestimated = true;
+                        }
+                    }
+                } else if (activeTestTasks.length > 0) {
+                    const rem = totalTestEst > 0 ? Math.max(0, totalTestEst - testActual) : 0;
+                    const isOver = totalTestEst > 0 && testActual >= totalTestEst;
+                    const isUnest = activeTestEst <= 0;
+                    qaPerson.activeItems.push({
+                        kind: 'story',
+                        id: story.id,
+                        storyId: story.id,
+                        title: story.title || 'Untitled Story',
+                        state: story.state,
+                        area,
+                        role: 'qa',
+                        estHours: totalTestEst,
+                        actualHours: testActual,
+                        remainingHours: rem,
+                        isOverrun: isOver,
+                        isUnestimated: isUnest,
+                        openPrCount: activePrs.length,
+                        pendingReviewPrCount: pendingReviewPrs.length
+                    });
+                    qaPerson.totalEstHours += totalTestEst;
+                    qaPerson.totalActualHours += testActual;
+                    qaPerson.totalRemainingHours += rem;
+                    if (isOver) qaPerson.hasOverrun = true;
+                    if (isUnest) qaPerson.hasUnestimated = true;
+                } else if (isRegular && (story.state === 'Resolved' || story.state === 'Active' || story.state === 'Active - With Bugs')) {
+                    qaPerson.queuedItems.push({
+                        id: story.id,
+                        storyId: story.id,
+                        title: story.title || 'Untitled Story',
+                        state: story.state,
+                        area,
+                        role: 'qa',
+                        estHours: totalTestEst,
+                        openPrCount: 0,
+                        pendingReviewPrCount: 0
+                    });
+                }
+            }
+        });
+
+        // Compute start reference for dateEngine
+        const startRef = new Date();
+        if (startRef.getHours() < CONFIG.START_HOUR) {
+            startRef.setHours(CONFIG.START_HOUR, 0, 0, 0);
+        } else if (startRef.getHours() >= CONFIG.END_HOUR) {
+            startRef.setDate(startRef.getDate() + 1);
+            startRef.setHours(CONFIG.START_HOUR, 0, 0, 0);
         }
 
-        const storyCount = storyCounts[name] || 0;
+        const people = Array.from(peopleMap.values()).map(p => {
+            const hasAnyWork = p.activeItems.length > 0 || p.supportItems.length > 0 || p.bugItems.length > 0;
+            if (p.totalRemainingHours > 0) {
+                p.freeDate = dateEngine.addWorkingHours(new Date(startRef), p.totalRemainingHours, p.name);
+                p.workingDaysLeft = this.countWorkingDaysUntil(p.freeDate, p.name);
+            } else {
+                p.freeDate = hasAnyWork ? null : todayNoon;
+                p.workingDaysLeft = 0;
+            }
+
+            if (p.onVacationToday) {
+                p.status = 'vacation';
+            } else if (!hasAnyWork) {
+                p.status = 'free';
+            } else if (p.hasOverrun || p.totalRemainingHours > workHoursPerDay * 8) {
+                p.status = 'overloaded';
+            } else if (p.totalRemainingHours > 0 && p.workingDaysLeft <= 2) {
+                p.status = 'soon';
+            } else if (p.totalRemainingHours === 0 && (p.supportItems.length > 0 || p.bugItems.length > 0 || p.hasUnestimated)) {
+                p.status = 'support_bug';
+            } else {
+                p.status = 'busy';
+            }
+            return p;
+        });
+
+        return {
+            people,
+            areas: Array.from(allAreasSet).sort()
+        };
+    },
+    renderWorkloadTimeline(person, forecastDays) {
+        const workHoursPerDay = CONFIG.WORKING_HOURS || 5;
+        let remToAllocate = person.totalRemainingHours;
+        const cells = forecastDays.map(day => {
+            if (person.vacationSet.has(day.dateStr)) {
+                return `<div class="h-6 flex-1 min-w-[26px] rounded bg-purple-100 border border-purple-300 text-purple-700 text-[9px] font-bold flex items-center justify-center" title="${day.dayLabel} ${day.shortDate}: Vacation">V</div>`;
+            }
+            if (remToAllocate > 0) {
+                const used = Math.min(remToAllocate, workHoursPerDay);
+                remToAllocate -= used;
+                const isPartial = used < workHoursPerDay - 0.1;
+                const cls = person.hasOverrun
+                    ? 'bg-rose-500 text-white'
+                    : isPartial
+                        ? 'bg-amber-400 text-amber-950'
+                        : 'bg-blue-500 text-white';
+                return `<div class="h-6 flex-1 min-w-[26px] rounded ${cls} text-[9px] font-bold flex items-center justify-center" title="${day.dayLabel} ${day.shortDate}: ${used.toFixed(1)}h scheduled">${used.toFixed(0)}h</div>`;
+            }
+            if (person.hasUnestimated && (person.supportItems.length > 0 || person.bugItems.length > 0) && day === forecastDays[0]) {
+                return `<div class="h-6 flex-1 min-w-[26px] rounded bg-amber-100 border border-amber-300 text-amber-800 text-[9px] font-bold flex items-center justify-center" title="${day.dayLabel} ${day.shortDate}: Unestimated Support/Bug">?</div>`;
+            }
+            return `<div class="h-6 flex-1 min-w-[26px] rounded bg-emerald-50 border border-emerald-200 text-emerald-600 text-[9px] font-bold flex items-center justify-center" title="${day.dayLabel} ${day.shortDate}: Free">✓</div>`;
+        });
         return `
-            <div class="relative p-3 bg-slate-50/50 rounded-2xl border border-slate-100 hover:bg-slate-50 transition-colors">
-                <div class="flex justify-between mb-2 items-start">
-                    <span class="font-bold text-sm text-slate-700">${escapeHtml(name)} <span class="text-[10px] font-normal text-gray-400">(${storyCount} ${storyCount === 1 ? 'story' : 'stories'})</span></span>
-                    <span class="text-xs font-mono ${isOver ? 'text-red-600 font-black' : 'text-slate-500'}">${hours.toFixed(1)} <span class="text-[10px] text-slate-400">/ ${max}h</span></span>
+            <div class="mt-3 pt-3 border-t border-gray-100">
+                <div class="flex items-center justify-between mb-1.5">
+                    <span class="text-[10px] font-bold uppercase tracking-wider text-gray-400">10-Day Forecast</span>
+                    ${remToAllocate > 0 ? `<span class="text-[10px] font-bold text-rose-600">+${remToAllocate.toFixed(1)}h beyond 10d</span>` : ''}
                 </div>
-                <div class="w-full bg-gray-200/70 rounded-full h-2">
-                    <div class="h-2 rounded-full transition-all duration-1000 shadow-sm" style="width: ${perc}%; background-color: ${barColor};"></div>
+                <div class="flex gap-1">
+                    ${forecastDays.map((d, i) => `
+                        <div class="flex-1 min-w-[26px] flex flex-col items-center gap-0.5">
+                            <span class="text-[8px] font-medium text-gray-400">${d.dayLabel.slice(0, 2)}</span>
+                            ${cells[i]}
+                        </div>
+                    `).join('')}
                 </div>
             </div>
         `;
-    }).join('');
-},
-    showFreeDevelopersPopup(freeDevsByArea) {
-        let modal = document.getElementById('free-devs-modal');
-        if (!modal) {
-            modal = document.createElement('div');
-            modal.id = 'free-devs-modal';
-            modal.className = 'fixed inset-0 bg-black/50 flex items-center justify-center z-[1000]';
-            modal.innerHTML = `
-                <div class="bg-white rounded-2xl shadow-2xl max-w-2xl w-full mx-4 max-h-[80vh] overflow-hidden flex flex-col">
-                    <div class="flex justify-between items-center p-4 border-b">
-                        <h3 class="text-lg font-bold text-slate-800">🟢 Available Developers (Completely Free)</h3>
-                        <button onclick="document.getElementById('free-devs-modal').style.display='none'" class="text-slate-500 hover:text-google-red text-2xl font-bold leading-none">&times;</button>
+    },
+    renderWorkloadPersonCard(person, forecastDays) {
+        const statusStyles = {
+            free:        { label: 'Free Now',          badge: 'bg-emerald-100 text-emerald-700 border-emerald-300', bar: 'border-l-emerald-500' },
+            soon:        { label: 'Free Soon',         badge: 'bg-amber-100 text-amber-800 border-amber-300',       bar: 'border-l-amber-400' },
+            busy:        { label: 'Busy',              badge: 'bg-blue-100 text-blue-700 border-blue-300',          bar: 'border-l-blue-500' },
+            overloaded:  { label: 'Overloaded / Overrun', badge: 'bg-rose-100 text-rose-700 border-rose-300',       bar: 'border-l-rose-500' },
+            support_bug: { label: 'Support / Bugs',    badge: 'bg-orange-100 text-orange-700 border-orange-300',    bar: 'border-l-orange-400' },
+            vacation:    { label: 'On Vacation',       badge: 'bg-purple-100 text-purple-700 border-purple-300',    bar: 'border-l-purple-500' }
+        };
+        const st = statusStyles[person.status] || statusStyles.busy;
+        const roleBadges = [];
+        if (person.roles.has('dev')) roleBadges.push('<span class="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 text-[10px] font-bold">DEV</span>');
+        if (person.roles.has('qa')) roleBadges.push('<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-bold">QA</span>');
+
+        const freeText = person.onVacationToday
+            ? `Vacation today${person.freeDate && person.totalRemainingHours > 0 ? ` · Est. free ${this.formatFreeDateLabel(person.freeDate, person.workingDaysLeft)}` : ''}`
+            : person.status === 'free'
+                ? 'Available right now'
+                : person.freeDate
+                    ? `Est. free: ${this.formatFreeDateLabel(person.freeDate, person.workingDaysLeft)}`
+                    : 'Needs estimate (active unestimated work)';
+
+        const initials = person.name.split(' ').filter(Boolean).slice(0, 2).map(w => w[0]).join('').toUpperCase() || '?';
+        const areaList = Array.from(person.areas);
+        const workHoursPerDay = CONFIG.WORKING_HOURS || 5;
+        const loadPct = Math.min(100, Math.round((person.totalRemainingHours / (workHoursPerDay * 10)) * 100));
+        const loadColor = person.hasOverrun || person.totalRemainingHours > workHoursPerDay * 8
+            ? 'bg-rose-500'
+            : person.totalRemainingHours > workHoursPerDay * 2
+                ? 'bg-blue-500'
+                : person.totalRemainingHours > 0
+                    ? 'bg-amber-400'
+                    : 'bg-emerald-400';
+
+        const activeHtml = person.activeItems.map(item => `
+            <div onclick="ui.openStoryModal('${escapeHtml(item.storyId)}')" class="cursor-pointer flex items-start justify-between gap-2 p-2 rounded-lg bg-gray-50 hover:bg-blue-50 border border-gray-100 hover:border-blue-200 transition-colors">
+                <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-1.5 flex-wrap">
+                        <span class="font-mono text-[11px] font-bold text-google-blue">#${escapeHtml(item.id)}</span>
+                        <span class="text-[10px] px-1.5 py-0.5 rounded bg-white border border-gray-200 text-gray-600 font-medium">${escapeHtml(item.state)}</span>
+                        <span class="text-[10px] text-gray-400">${escapeHtml(item.area)}</span>
+                        ${item.role === 'qa' ? '<span class="text-[9px] px-1 rounded bg-emerald-100 text-emerald-700 font-bold">QA</span>' : ''}
+                        ${item.openPrCount > 0 ? `<span class="text-[9px] px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 font-bold" title="${item.openPrCount} active PR(s)${item.pendingReviewPrCount > 0 ? `, ${item.pendingReviewPrCount} waiting review` : ''}">PR ${item.openPrCount}${item.pendingReviewPrCount > 0 ? ' ⏳' : ''}</span>` : ''}
                     </div>
-                    <div class="p-4 overflow-y-auto" id="free-devs-content"></div>
+                    <div class="text-xs text-gray-700 font-medium truncate mt-0.5" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</div>
+                </div>
+                <div class="text-right shrink-0">
+                    ${item.isOverrun
+                        ? `<span class="text-[10px] font-bold text-rose-600 bg-rose-50 px-1.5 py-0.5 rounded border border-rose-200">Overrun</span>`
+                        : item.isUnestimated
+                            ? `<span class="text-[10px] font-bold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200">No Est</span>`
+                            : `<span class="text-xs font-mono font-bold text-gray-800">${item.remainingHours.toFixed(1)}h</span>`
+                    }
+                    <div class="text-[9px] text-gray-400 font-mono">${item.actualHours.toFixed(1)}/${item.estHours.toFixed(1)}h</div>
+                </div>
+            </div>
+        `).join('');
+
+        const supportHtml = person.supportItems.map(item => `
+            <div onclick="ui.openStoryModal('${escapeHtml(item.storyId)}')" class="cursor-pointer flex items-center justify-between gap-2 p-2 rounded-lg bg-amber-50/70 hover:bg-amber-100/70 border border-amber-200 transition-colors">
+                <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-1.5">
+                        <span class="text-[10px] font-bold text-amber-700">🎧 #${escapeHtml(item.id)}</span>
+                        <span class="text-[10px] text-amber-600">${escapeHtml(item.state)}</span>
+                    </div>
+                    <div class="text-xs text-gray-700 truncate" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</div>
+                </div>
+                <span class="text-[10px] font-mono font-bold text-amber-800 shrink-0">${item.isUnestimated ? 'No Est' : `${item.remainingHours.toFixed(1)}h`}</span>
+            </div>
+        `).join('');
+
+        const bugsHtml = person.bugItems.map(item => `
+            <div onclick="ui.openStoryModal('${escapeHtml(item.storyId)}')" class="cursor-pointer flex items-center justify-between gap-2 p-2 rounded-lg bg-rose-50/70 hover:bg-rose-100/70 border border-rose-200 transition-colors">
+                <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-1.5">
+                        <span class="text-[10px] font-bold text-rose-700">🐞 #${escapeHtml(item.id)}</span>
+                        <span class="text-[10px] text-rose-600">${escapeHtml(item.state)}</span>
+                    </div>
+                    <div class="text-xs text-gray-700 truncate" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</div>
+                </div>
+                <span class="text-[10px] font-mono font-bold text-rose-800 shrink-0">${item.estHours > 0 ? `${item.estHours.toFixed(1)}h` : 'No Est'}</span>
+            </div>
+        `).join('');
+
+        const queuedHtml = person.queuedItems.length > 0 ? `
+            <details class="mt-2 group">
+                <summary class="cursor-pointer text-[11px] font-semibold text-gray-500 hover:text-gray-700 select-none">
+                    ⏳ Queue (${person.queuedItems.length} assigned, not activated)
+                </summary>
+                <div class="mt-1.5 space-y-1">
+                    ${person.queuedItems.map(q => `
+                        <div onclick="ui.openStoryModal('${escapeHtml(q.storyId)}')" class="cursor-pointer flex items-center justify-between gap-2 px-2 py-1 rounded bg-gray-50 hover:bg-gray-100 text-[11px] border border-gray-100">
+                            <span class="truncate text-gray-600"><span class="font-mono font-bold text-gray-500">#${escapeHtml(q.id)}</span> ${escapeHtml(q.title)}</span>
+                            <span class="text-[10px] text-gray-400 shrink-0">${escapeHtml(q.state)}${q.estHours > 0 ? ` · ${q.estHours.toFixed(0)}h` : ''}</span>
+                        </div>
+                    `).join('')}
+                </div>
+            </details>
+        ` : '';
+
+        return `
+            <div class="bg-white rounded-2xl border border-gray-200 border-l-4 ${st.bar} shadow-sm hover:shadow-md transition-shadow p-4 flex flex-col">
+                <!-- Card Header -->
+                <div class="flex items-start justify-between gap-3">
+                    <div class="flex items-center gap-3 min-w-0">
+                        <div class="w-10 h-10 rounded-full bg-slate-100 border border-slate-200 flex items-center justify-center font-bold text-sm text-slate-700 shrink-0">${escapeHtml(initials)}</div>
+                        <div class="min-w-0">
+                            <div class="flex items-center gap-1.5 flex-wrap">
+                                <h3 class="font-bold text-sm text-gray-800 truncate">${escapeHtml(person.name)}</h3>
+                                ${roleBadges.join('')}
+                            </div>
+                            <div class="text-[11px] text-gray-400 truncate mt-0.5">${escapeHtml(areaList.join(' · ') || 'No Area')}</div>
+                        </div>
+                    </div>
+                    <span class="px-2.5 py-1 rounded-full text-[11px] font-bold border shrink-0 ${st.badge}">${st.label}</span>
+                </div>
+
+                <!-- Availability & Remaining Hours -->
+                <div class="mt-3 p-2.5 rounded-xl bg-gray-50 border border-gray-100">
+                    <div class="flex items-center justify-between gap-2 text-xs">
+                        <span class="font-semibold text-gray-700">${escapeHtml(freeText)}</span>
+                        <span class="font-mono font-bold text-gray-800 shrink-0">${person.totalRemainingHours.toFixed(1)}h <span class="text-[10px] font-normal text-gray-400">rem</span></span>
+                    </div>
+                    <div class="w-full h-1.5 bg-gray-200 rounded-full overflow-hidden mt-2">
+                        <div class="h-full rounded-full transition-all duration-500 ${loadColor}" style="width: ${loadPct}%"></div>
+                    </div>
+                    <div class="flex items-center justify-between text-[10px] text-gray-400 mt-1.5 flex-wrap gap-1">
+                        <span>Est: <b class="text-gray-600">${person.totalEstHours.toFixed(1)}h</b> · Actual: <b class="text-gray-600">${person.totalActualHours.toFixed(1)}h</b></span>
+                        <span class="flex items-center gap-1.5">
+                            ${person.hasOverrun ? '<span class="text-rose-600 font-bold">⚠ Overrun</span>' : ''}
+                            ${person.hasUnestimated ? '<span class="text-amber-600 font-bold">+ Unestimated</span>' : ''}
+                            ${person.openPrCount > 0 ? `<span class="text-indigo-600 font-bold">PR: ${person.openPrCount}</span>` : ''}
+                        </span>
+                    </div>
+                    ${person.upcomingVacations.length > 0 ? `
+                        <div class="text-[10px] text-purple-700 mt-1.5 font-medium">📅 Upcoming vacation: ${person.upcomingVacations.map(d => escapeHtml(d)).join(', ')}</div>
+                    ` : ''}
+                </div>
+
+                <!-- Active Work Items -->
+                <div class="mt-3 space-y-1.5 flex-1">
+                    ${activeHtml}${supportHtml}${bugsHtml}
+                    ${!activeHtml && !supportHtml && !bugsHtml ? `
+                        <div class="text-xs text-emerald-700 bg-emerald-50/70 border border-dashed border-emerald-200 rounded-lg p-3 text-center font-medium">
+                            No active tasks, support logs, or open bugs
+                        </div>
+                    ` : ''}
+                    ${queuedHtml}
+                </div>
+
+                <!-- 10-Day Forecast Strip -->
+                ${this.renderWorkloadTimeline(person, forecastDays)}
+            </div>
+        `;
+    },
+    renderWorkload() {
+        const container = document.getElementById('workload-container');
+        const summaryEl = document.getElementById('workload-summary');
+        if (!container) return;
+
+        const { people, areas } = this.buildWorkloadData();
+        const areaFilterEl = document.getElementById('wl-area-filter');
+        if (areaFilterEl) {
+            const prevArea = areaFilterEl.value;
+            areaFilterEl.innerHTML = '<option value="all">All Areas</option>' +
+                areas.map(a => `<option value="${escapeHtml(a)}">${escapeHtml(a)}</option>`).join('');
+            if (areas.includes(prevArea)) areaFilterEl.value = prevArea;
+        }
+
+        // Summary KPIs (always calculated over full team)
+        const counts = {
+            total: people.length,
+            free: people.filter(p => p.status === 'free').length,
+            soon: people.filter(p => p.status === 'soon').length,
+            busy: people.filter(p => p.status === 'busy').length,
+            overloaded: people.filter(p => p.status === 'overloaded').length,
+            support_bug: people.filter(p => p.supportItems.length > 0 || p.bugItems.length > 0).length,
+            vacation: people.filter(p => p.onVacationToday).length
+        };
+
+        const currentStatus = (document.getElementById('wl-status-filter')?.value) || 'all';
+        if (summaryEl) {
+            const kpiCard = (key, label, value, colorCls, activeRing) => `
+                <button onclick="ui.setWorkloadStatusFilter('${key}')" class="text-left p-3.5 rounded-xl border bg-white shadow-sm hover:shadow transition-all ${currentStatus === key ? activeRing : 'border-gray-200'}">
+                    <div class="text-[11px] font-semibold text-gray-500">${label}</div>
+                    <div class="text-2xl font-black mt-0.5 ${colorCls}">${value}</div>
+                </button>
+            `;
+            summaryEl.innerHTML = [
+                kpiCard('all', '👥 Total Team', counts.total, 'text-gray-800', 'border-google-blue ring-2 ring-blue-100'),
+                kpiCard('free', '🟢 Free Now', counts.free, 'text-emerald-600', 'border-emerald-500 ring-2 ring-emerald-100'),
+                kpiCard('soon', '🟡 Free Soon (≤2d)', counts.soon, 'text-amber-600', 'border-amber-400 ring-2 ring-amber-100'),
+                kpiCard('overloaded', '🔴 Overloaded', counts.overloaded, 'text-rose-600', 'border-rose-500 ring-2 ring-rose-100'),
+                kpiCard('support_bug', '🟠 Support / Bugs', counts.support_bug, 'text-orange-600', 'border-orange-400 ring-2 ring-orange-100'),
+                kpiCard('vacation', '🟣 On Vacation', counts.vacation, 'text-purple-600', 'border-purple-500 ring-2 ring-purple-100')
+            ].join('');
+        }
+
+        // Apply filters
+        const search = (document.getElementById('wl-search')?.value || '').trim().toLowerCase();
+        const roleFilter = document.getElementById('wl-role-filter')?.value || 'all';
+        const areaFilter = areaFilterEl?.value || 'all';
+        const sortBy = document.getElementById('wl-sort')?.value || 'availability';
+
+        let filtered = people.filter(p => {
+            if (roleFilter !== 'all' && !p.roles.has(roleFilter)) return false;
+            if (areaFilter !== 'all' && !p.areas.has(areaFilter)) return false;
+            if (currentStatus === 'support_bug') {
+                if (p.supportItems.length === 0 && p.bugItems.length === 0) return false;
+            } else if (currentStatus === 'vacation') {
+                if (!p.onVacationToday) return false;
+            } else if (currentStatus !== 'all' && p.status !== currentStatus) {
+                return false;
+            }
+            if (search) {
+                const haystack = [
+                    p.name,
+                    ...Array.from(p.areas),
+                    ...p.activeItems.map(i => `${i.id} ${i.title}`),
+                    ...p.supportItems.map(i => `${i.id} ${i.title}`),
+                    ...p.bugItems.map(i => `${i.id} ${i.title}`),
+                    ...p.queuedItems.map(i => `${i.id} ${i.title}`)
+                ].join(' ').toLowerCase();
+                if (!haystack.includes(search)) return false;
+            }
+            return true;
+        });
+
+        // Sort
+        const statusOrder = { free: 0, soon: 1, busy: 2, support_bug: 3, overloaded: 4, vacation: 5 };
+        filtered.sort((a, b) => {
+            if (sortBy === 'name') return a.name.localeCompare(b.name);
+            if (sortBy === 'load_desc') return b.totalRemainingHours - a.totalRemainingHours || a.name.localeCompare(b.name);
+            return (statusOrder[a.status] - statusOrder[b.status]) || (a.totalRemainingHours - b.totalRemainingHours) || a.name.localeCompare(b.name);
+        });
+
+        if (filtered.length === 0) {
+            container.innerHTML = `
+                <div class="bg-white rounded-2xl border border-dashed border-gray-300 p-12 text-center text-gray-400">
+                    <div class="text-3xl mb-2">🔍</div>
+                    <div class="font-semibold text-gray-600">No team members match the current filters</div>
+                    <button onclick="document.getElementById('wl-search').value='';document.getElementById('wl-role-filter').value='all';document.getElementById('wl-area-filter').value='all';document.getElementById('wl-status-filter').value='all';ui.renderWorkload();" class="mt-3 btn btn-sm btn-primary">Reset Filters</button>
                 </div>
             `;
-            document.body.appendChild(modal);
+            return;
         }
-        const content = document.getElementById('free-devs-content');
-        if (!freeDevsByArea || freeDevsByArea.length === 0) {
-            content.innerHTML = '<p class="text-gray-400 text-center py-8">No completely free developers at the moment.</p>';
+
+        const forecastDays = this.getNextWorkingDays(10);
+
+        if (this.workloadViewMode === 'area') {
+            const grouped = new Map();
+            filtered.forEach(p => {
+                const pAreas = p.areas.size > 0 ? Array.from(p.areas) : ['General Business Area'];
+                pAreas.forEach(a => {
+                    if (areaFilter !== 'all' && a !== areaFilter) return;
+                    if (!grouped.has(a)) grouped.set(a, []);
+                    grouped.get(a).push(p);
+                });
+            });
+            container.innerHTML = Array.from(grouped.entries()).sort((a, b) => a[0].localeCompare(b[0])).map(([areaName, list]) => {
+                const freeCount = list.filter(p => p.status === 'free').length;
+                const busyCount = list.filter(p => p.status !== 'free' && p.status !== 'vacation').length;
+                return `
+                    <div class="bg-gray-50/70 rounded-2xl border border-gray-200 p-4 space-y-4">
+                        <div class="flex items-center justify-between flex-wrap gap-2 pb-2 border-b border-gray-200">
+                            <h3 class="text-base font-bold text-gray-800">${escapeHtml(areaName)}</h3>
+                            <div class="flex items-center gap-2 text-xs">
+                                <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-bold">${freeCount} Free</span>
+                                <span class="px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 font-bold">${busyCount} Active</span>
+                                <span class="px-2 py-0.5 rounded-full bg-gray-200 text-gray-700 font-bold">${list.length} Total</span>
+                            </div>
+                        </div>
+                        <div class="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-4">
+                            ${list.map(p => this.renderWorkloadPersonCard(p, forecastDays)).join('')}
+                        </div>
+                    </div>
+                `;
+            }).join('');
         } else {
-            content.innerHTML = freeDevsByArea.map(item => `
-                <div class="mb-4">
-                    <h4 class="font-bold text-google-blue text-sm border-b pb-1 mb-2">${escapeHtml(item.area)}</h4>
-                    <div class="flex flex-wrap gap-2">${item.devs.map(name => `<span class="px-3 py-1 bg-google-green-light text-google-green rounded-full text-xs font-bold border border-google-green/30">${escapeHtml(name)}</span>`).join('')}</div>
+            container.innerHTML = `
+                <div class="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-4">
+                    ${filtered.map(p => this.renderWorkloadPersonCard(p, forecastDays)).join('')}
                 </div>
-            `).join('');
+            `;
         }
-        modal.style.display = 'flex';
-    },
-    handleAreaDragStart(event, index) {
-        event.dataTransfer.setData('text/plain', index);
-        setTimeout(() => event.target.classList.add('opacity-40'), 0);
-    },
-    handleAreaDragOver(event) {
-        event.preventDefault();
-        event.dataTransfer.dropEffect = 'move';
-    },
-    handleAreaDrop(event, targetIndex) {
-        event.preventDefault();
-        const sourceIndex = parseInt(event.dataTransfer.getData('text/plain'));
-        if (sourceIndex === targetIndex) return;
-        const currentAreas = Array.from(new Set(currentData.filter(s => !isBacklogStory(s)).map(s => s.area || "General Business Area")));
-        const movedAreaName = currentAreas.splice(sourceIndex, 1)[0];
-        currentAreas.splice(targetIndex, 0, movedAreaName);
-        const nonBacklog = currentData.filter(s => !isBacklogStory(s));
-        const reorderedData = [];
-        currentAreas.forEach(areaName => {
-            const storiesInArea = nonBacklog.filter(s => (s.area || "General Business Area") === areaName);
-            reorderedData.push(...storiesInArea);
-        });
-        const backlogStories = currentData.filter(s => isBacklogStory(s));
-        currentData = [...reorderedData, ...backlogStories];
-        this.renderWorkload();
     },
    openStoryModal(storyId) {
     const s = currentData.find(item => item.id.toString() === storyId.toString());
