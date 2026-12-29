@@ -2105,20 +2105,15 @@ const whatsappClient = {
         const list = (stories || []).filter(Boolean);
         if (list.length === 0) return '';
 
-        if (list.length === 1) {
-            const s = list[0];
+        const formatStory = (s) => {
             const lines = [`#${s.id}`];
             if (s.title) lines.push(String(s.title).trim());
             lines.push('*Tested*');
             if (s.area) lines.push(`Area: ${String(s.area).trim()}`);
             return lines.join('\n');
-        }
+        };
 
-        const lines = [`تم تسليم (${list.length}):`];
-        list.forEach(s => {
-            lines.push(`- #${s.id} ${String(s.title || '').trim()}`);
-        });
-        return lines.join('\n');
+        return list.map(formatStory).join('\n===============\n');
     },
 
     async copyText(text) {
