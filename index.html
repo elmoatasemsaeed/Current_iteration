@@ -640,14 +640,19 @@
 
             <!-- Daily Activity -->
             <section id="tab-daily-activity" class="tab-content space-y-4">
-                <div class="flex flex-col md:flex-row justify-between items-center gap-4 bg-google-yellow-light p-4 rounded-lg border border-google-yellow">
+                <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-gradient-to-r from-amber-50 via-yellow-50 to-orange-50 p-5 rounded-xl border border-amber-200 shadow-sm">
                     <div>
-                        <h2 class="font-bold text-amber-800 text-2xl">Daily Activity Log</h2>
-                        <p class="text-sm text-amber-700">All work items activated or updated today</p>
+                        <h2 class="font-bold text-amber-900 text-2xl flex items-center gap-2">
+                            <span>⚡</span> Daily Activity Hub
+                        </h2>
+                        <p class="text-sm text-amber-700 mt-0.5">Interactive pulse, timeline feed, and standup breakdown of all work item changes</p>
                     </div>
-                    <button onclick="ui.exportDailyActivityToExcel()" class="btn btn-success">📊 Export to Excel</button>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button onclick="ui.copyDailyActivitySummary()" class="btn bg-white border border-amber-300 text-amber-800 hover:bg-amber-100">📋 Copy Summary</button>
+                        <button onclick="ui.exportDailyActivityToExcel()" class="btn btn-success">📊 Export to Excel</button>
+                    </div>
                 </div>
-                <div id="daily-activity-container" class="space-y-8"></div>
+                <div id="daily-activity-container" class="space-y-5"></div>
             </section>
 
             <!-- Kanban Board -->
