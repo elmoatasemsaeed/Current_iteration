@@ -2109,6 +2109,7 @@ const whatsappClient = {
             const s = list[0];
             const lines = [`#${s.id}`];
             if (s.title) lines.push(String(s.title).trim());
+            lines.push('*Tested*');
             if (s.area) lines.push(`Area: ${String(s.area).trim()}`);
             return lines.join('\n');
         }
