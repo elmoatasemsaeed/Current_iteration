@@ -2156,7 +2156,7 @@ const whatsappClient = {
                 <div>
                     <div class="font-bold text-emerald-700 text-sm">👥 إرسال لجروب واتساب</div>
                     <div class="text-xs text-gray-600 mt-0.5">
-                        تم فتح واتساب — ابحث عن الجروب: <b class="text-slate-900">${escapeHtml(groupName)}</b> وألصق الرسالة.
+                        تم نسخ اسم الجروب: <b class="text-slate-900">${escapeHtml(groupName)}</b> — اعمل Paste (Ctrl+V) في بحث واتساب مباشرةً والرسالة جاهزة.
                     </div>
                 </div>
                 <button type="button" onclick="this.closest('#wa-group-helper-banner').remove()" class="text-gray-400 hover:text-gray-700 text-lg leading-none font-bold">&times;</button>
@@ -2235,7 +2235,7 @@ const whatsappClient = {
             if (!contact.groupName) {
                 return { sent: false, reason: 'missing_group_name' };
             }
-            this.copyText(message);
+            this.copyText(contact.groupName);
 
             const url = mobile
                 ? `https://api.whatsapp.com/send?text=${encoded}`
@@ -2277,7 +2277,7 @@ const whatsappClient = {
             if (!rawVal) {
                 return ui.showToast('أدخل اسم الجروب للبحث عنه في واتساب أولاً', 'error');
             }
-            this.copyText(testMsg);
+            this.copyText(rawVal);
             const url = mobile
                 ? `https://api.whatsapp.com/send?text=${encoded}`
                 : `whatsapp://send?text=${encoded}`;
@@ -2305,7 +2305,7 @@ const whatsappClient = {
             valEl.disabled = false;
             valEl.placeholder = 'اسم الجروب كما يظهر في واتساب...';
             valEl.setAttribute('dir', 'auto');
-            if (hintEl) hintEl.textContent = 'سيتم نسخ الرسالة وفتح واتساب للبحث عن الجروب بالاسم';
+            if (hintEl) hintEl.textContent = 'سيتم نسخ اسم الجروب تلقائياً وفتح واتساب بالرسالة جاهزة';
         } else {
             valEl.disabled = true;
             valEl.value = '';
@@ -2353,7 +2353,7 @@ const whatsappClient = {
                     <div class="font-bold">يعمل من جهة المتصفح (Client-Side) بدون سيرفر — الوضع الحالي: ${modeLabel}</div>
                     <ul class="list-disc pr-4 space-y-0.5 text-emerald-800">
                         <li><b>رقم هاتف:</b> يفتح تطبيق واتساب مباشرة بالرسالة جاهزة (<code>whatsapp://</code> على اللابتوب أو <code>wa.me</code> على الهاتف).</li>
-                        <li><b>جروب (بحث بالاسم):</b> ينسخ الرسالة ويفتح واتساب لتبحث عن الجروب بالاسم وتلصق الرسالة.</li>
+                        <li><b>جروب (بحث بالاسم):</b> ينسخ <b>اسم الجروب</b> للحافظة تلقائياً ويفتح واتساب بالرسالة جاهزة، فتعمل Paste مباشرةً في البحث.</li>
                         <li><b>بدون ربط / رقم غير موجود:</b> يتم التسليم بشكل عادي بدون فتح واتساب.</li>
                     </ul>
                 </div>
