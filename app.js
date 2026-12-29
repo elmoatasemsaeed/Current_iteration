@@ -2107,7 +2107,7 @@ const whatsappClient = {
 
         if (list.length === 1) {
             const s = list[0];
-            const lines = [`تسليم Story #${s.id}`];
+            const lines = [`#${s.id}`];
             if (s.title) lines.push(String(s.title).trim());
             if (s.area) lines.push(`Area: ${String(s.area).trim()}`);
             return lines.join('\n');
@@ -2191,11 +2191,16 @@ const whatsappClient = {
     },
 
     openWhatsAppUrl(url) {
-        const mobile = this.isMobile();
-        if (mobile) {
-            return window.open(url, '_blank', 'noopener');
+        if (String(url || '').startsWith('whatsapp://')) {
+            const a = document.createElement('a');
+            a.href = url;
+            a.style.display = 'none';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            return true;
         }
-        return window.open(url, this.WINDOW_NAME);
+        return window.open(url, '_blank', 'noopener');
     },
 
     triggerAfterDelivery(stories, recipientName, finalText) {
@@ -2224,12 +2229,9 @@ const whatsappClient = {
             }
             const url = mobile
                 ? `https://wa.me/${contact.phone}?text=${encoded}`
-                : `https://web.whatsapp.com/send?phone=${contact.phone}&text=${encoded}`;
+                : `whatsapp://send?phone=${contact.phone}&text=${encoded}`;
 
-            const win = this.openWhatsAppUrl(url);
-            if (!win && !mobile) {
-                ui.showToast('المتصفح منع فتح نافذة واتساب (Popup Blocked). اسمح بالنوافذ المنبثقة للموقع.', 'error');
-            }
+            this.openWhatsAppUrl(url);
             return { sent: true, mode: 'phone', name, phone: contact.phone, mobile };
         }
 
@@ -2241,12 +2243,9 @@ const whatsappClient = {
 
             const url = mobile
                 ? `https://api.whatsapp.com/send?text=${encoded}`
-                : `https://web.whatsapp.com/`;
+                : `whatsapp://send?text=${encoded}`;
 
-            const win = this.openWhatsAppUrl(url);
-            if (!win && !mobile) {
-                ui.showToast('المتصفح منع فتح نافذة واتساب (Popup Blocked). اسمح بالنوافذ المنبثقة للموقع.', 'error');
-            }
+            this.openWhatsAppUrl(url);
             this.showGroupHelperBanner(contact.groupName, message);
             return { sent: true, mode: 'group', name, groupName: contact.groupName, mobile };
         }
@@ -2273,7 +2272,7 @@ const whatsappClient = {
             }
             const url = mobile
                 ? `https://wa.me/${phone}?text=${encoded}`
-                : `https://web.whatsapp.com/send?phone=${phone}&text=${encoded}`;
+                : `whatsapp://send?phone=${phone}&text=${encoded}`;
             this.openWhatsAppUrl(url);
             return;
         }
@@ -2285,7 +2284,7 @@ const whatsappClient = {
             this.copyText(testMsg);
             const url = mobile
                 ? `https://api.whatsapp.com/send?text=${encoded}`
-                : `https://web.whatsapp.com/`;
+                : `whatsapp://send?text=${encoded}`;
             this.openWhatsAppUrl(url);
             this.showGroupHelperBanner(rawVal, testMsg);
             return;
@@ -2349,7 +2348,7 @@ const whatsappClient = {
 
         const recipients = deliveryHelper.getRecipients();
         const store = this.ensureStore();
-        const modeLabel = this.isMobile() ? '📱 هاتف (تطبيق واتساب)' : '💻 لابتوب/كمبيوتر (WhatsApp Web)';
+        const modeLabel = this.isMobile() ? '📱 هاتف (تطبيق واتساب)' : '💻 لابتوب/كمبيوتر (تطبيق WhatsApp Desktop)';
 
         titleEl.innerText = '📲 ربط مستلمي التسليم بواتساب';
         body.innerHTML = `
@@ -2357,7 +2356,7 @@ const whatsappClient = {
                 <div class="bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-xs text-emerald-900 space-y-1">
                     <div class="font-bold">يعمل من جهة المتصفح (Client-Side) بدون سيرفر — الوضع الحالي: ${modeLabel}</div>
                     <ul class="list-disc pr-4 space-y-0.5 text-emerald-800">
-                        <li><b>رقم هاتف:</b> يفتح المحادثة مباشرة بالرسالة جاهزة (مثل <code>wa.me</code> على الهاتف أو <code>web.whatsapp.com/send</code> على اللابتوب).</li>
+                        <li><b>رقم هاتف:</b> يفتح تطبيق واتساب مباشرة بالرسالة جاهزة (<code>whatsapp://</code> على اللابتوب أو <code>wa.me</code> على الهاتف).</li>
                         <li><b>جروب (بحث بالاسم):</b> ينسخ الرسالة ويفتح واتساب لتبحث عن الجروب بالاسم وتلصق الرسالة.</li>
                         <li><b>بدون ربط / رقم غير موجود:</b> يتم التسليم بشكل عادي بدون فتح واتساب.</li>
                     </ul>
