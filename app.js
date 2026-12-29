@@ -5367,194 +5367,1173 @@ showCustomerModal(encodedCustomer) {
         activeStories
     );
 },
+    getDailyActivityState() {
+        if (!this._dailyActivityState) {
+            const todayKey = this.getLocalDateKey(new Date());
+            this._dailyActivityState = {
+                preset: 'today',
+                dateFrom: todayKey,
+                dateTo: todayKey,
+                view: 'grouped', // 'grouped' | 'timeline' | 'standup'
+                search: '',
+                status: 'all',
+                branch: 'all',
+                area: 'all',
+                customer: 'all',
+                owner: 'all',
+                eventType: 'all',
+                onlyDelayed: false,
+                showAllBranches: false,
+                showAllAreas: false,
+                collapsedBranches: {},
+                expandedStories: {}
+            };
+        }
+        return this._dailyActivityState;
+    },
+    getLocalDateKey(value) {
+        if (!value) return null;
+        const d = value instanceof Date ? value : new Date(value);
+        if (isNaN(d.getTime())) return null;
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return `${y}-${m}-${day}`;
+    },
+    shiftLocalDateKey(dateKey, deltaDays) {
+        const [y, m, d] = dateKey.split('-').map(Number);
+        const dt = new Date(y, m - 1, d);
+        dt.setDate(dt.getDate() + deltaDays);
+        return this.getLocalDateKey(dt);
+    },
+    getDailyActivityRange() {
+        const st = this.getDailyActivityState();
+        const todayKey = this.getLocalDateKey(new Date());
+        let fromKey = todayKey;
+        let toKey = todayKey;
+        let label = `Today (${todayKey})`;
+
+        if (st.preset === 'yesterday') {
+            const yKey = this.shiftLocalDateKey(todayKey, -1);
+            fromKey = yKey;
+            toKey = yKey;
+            label = `Yesterday (${yKey})`;
+        } else if (st.preset === 'last3') {
+            fromKey = this.shiftLocalDateKey(todayKey, -2);
+            toKey = todayKey;
+            label = `Last 3 Days (${fromKey} → ${toKey})`;
+        } else if (st.preset === 'last7') {
+            fromKey = this.shiftLocalDateKey(todayKey, -6);
+            toKey = todayKey;
+            label = `Last 7 Days (${fromKey} → ${toKey})`;
+        } else if (st.preset === 'custom') {
+            fromKey = st.dateFrom || todayKey;
+            toKey = st.dateTo || fromKey;
+            if (fromKey > toKey) {
+                const tmp = fromKey;
+                fromKey = toKey;
+                toKey = tmp;
+            }
+            label = fromKey === toKey ? fromKey : `${fromKey} → ${toKey}`;
+        }
+
+        // Compute previous period of equal length for KPI comparison
+        const [fy, fm, fd] = fromKey.split('-').map(Number);
+        const [ty, tm, td] = toKey.split('-').map(Number);
+        const spanDays = Math.max(1, Math.round((new Date(ty, tm - 1, td) - new Date(fy, fm - 1, fd)) / (1000 * 60 * 60 * 24)) + 1);
+        const prevToKey = this.shiftLocalDateKey(fromKey, -1);
+        const prevFromKey = this.shiftLocalDateKey(prevToKey, -(spanDays - 1));
+
+        return { fromKey, toKey, prevFromKey, prevToKey, spanDays, label, todayKey };
+    },
+    setDailyActivityPreset(preset) {
+        const st = this.getDailyActivityState();
+        const todayKey = this.getLocalDateKey(new Date());
+        st.preset = preset;
+        if (preset === 'today') {
+            st.dateFrom = todayKey;
+            st.dateTo = todayKey;
+        } else if (preset === 'yesterday') {
+            const yKey = this.shiftLocalDateKey(todayKey, -1);
+            st.dateFrom = yKey;
+            st.dateTo = yKey;
+        } else if (preset === 'last3') {
+            st.dateFrom = this.shiftLocalDateKey(todayKey, -2);
+            st.dateTo = todayKey;
+        } else if (preset === 'last7') {
+            st.dateFrom = this.shiftLocalDateKey(todayKey, -6);
+            st.dateTo = todayKey;
+        }
+        this.renderDailyActivity();
+    },
+    selectDailyActivityDate(dateKey) {
+        const st = this.getDailyActivityState();
+        const todayKey = this.getLocalDateKey(new Date());
+        const yKey = this.shiftLocalDateKey(todayKey, -1);
+        st.dateFrom = dateKey;
+        st.dateTo = dateKey;
+        if (dateKey === todayKey) st.preset = 'today';
+        else if (dateKey === yKey) st.preset = 'yesterday';
+        else st.preset = 'custom';
+        this.renderDailyActivity();
+    },
+    updateDailyActivityDateRange() {
+        const st = this.getDailyActivityState();
+        const fromEl = document.getElementById('daily-date-from');
+        const toEl = document.getElementById('daily-date-to');
+        if (fromEl && fromEl.value) st.dateFrom = fromEl.value;
+        if (toEl && toEl.value) st.dateTo = toEl.value;
+        if (st.dateFrom && (!st.dateTo || st.dateTo < st.dateFrom)) {
+            st.dateTo = st.dateFrom;
+        }
+        st.preset = 'custom';
+        this.renderDailyActivity();
+    },
+    setDailyActivityView(view) {
+        const st = this.getDailyActivityState();
+        st.view = view;
+        this.renderDailyActivity();
+    },
+    setDailyActivityFilter(key, value) {
+        const st = this.getDailyActivityState();
+        if (key === 'onlyDelayed') {
+            st.onlyDelayed = value !== undefined ? Boolean(value) : !st.onlyDelayed;
+        } else if (key === 'status' || key === 'branch' || key === 'area' || key === 'customer' || key === 'owner' || key === 'eventType') {
+            st[key] = (st[key] === value && key !== 'eventType' && key !== 'owner' && key !== 'customer') ? 'all' : value;
+        } else {
+            st[key] = value;
+        }
+        this.renderDailyActivity();
+    },
+    clearDailyActivityFilters() {
+        const st = this.getDailyActivityState();
+        st.search = '';
+        st.status = 'all';
+        st.branch = 'all';
+        st.area = 'all';
+        st.customer = 'all';
+        st.owner = 'all';
+        st.eventType = 'all';
+        st.onlyDelayed = false;
+        this.renderDailyActivity();
+    },
+    toggleDailySummaryExpand(kind) {
+        const st = this.getDailyActivityState();
+        if (kind === 'branches') st.showAllBranches = !st.showAllBranches;
+        if (kind === 'areas') st.showAllAreas = !st.showAllAreas;
+        this.renderDailyActivity();
+    },
+    toggleDailyBranchCollapse(branchKey) {
+        const st = this.getDailyActivityState();
+        st.collapsedBranches[branchKey] = !st.collapsedBranches[branchKey];
+        this.renderDailyActivity();
+    },
+    toggleDailyStoryExpand(storyId, event) {
+        if (event) event.stopPropagation();
+        const st = this.getDailyActivityState();
+        const key = String(storyId);
+        st.expandedStories[key] = !st.expandedStories[key];
+        this.renderDailyActivity();
+    },
+    isDateKeyInRange(dateKey, fromKey, toKey) {
+        if (!dateKey) return false;
+        return dateKey >= fromKey && dateKey <= toKey;
+    },
+    formatDailyTimestamp(ts, multiDay) {
+        if (!ts) return '';
+        const d = new Date(ts);
+        if (isNaN(d.getTime())) return '';
+        const timeStr = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+        if (multiDay) {
+            const dateStr = d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
+            return `${dateStr} ${timeStr}`;
+        }
+        return timeStr;
+    },
+    formatDailyRelativeTime(ts) {
+        if (!ts) return '';
+        const diffMs = Date.now() - ts;
+        if (diffMs < 0) return 'just now';
+        const mins = Math.floor(diffMs / 60000);
+        if (mins < 1) return 'just now';
+        if (mins < 60) return `${mins}m ago`;
+        const hours = Math.floor(mins / 60);
+        if (hours < 24) return `${hours}h ago`;
+        const days = Math.floor(hours / 24);
+        return `${days}d ago`;
+    },
+    analyzeStoryActivityInRange(story, fromKey, toKey) {
+        const events = [];
+        let latestTs = 0;
+        const considerTs = (val) => {
+            if (!val) return 0;
+            const d = val instanceof Date ? val : new Date(val);
+            const t = d.getTime();
+            if (!isNaN(t) && t > latestTs) latestTs = t;
+            return isNaN(t) ? 0 : t;
+        };
+
+        const createdKey = this.getLocalDateKey(story.createdDate);
+        if (this.isDateKeyInRange(createdKey, fromKey, toKey)) {
+            events.push({
+                type: 'created',
+                label: 'Created',
+                icon: '🆕',
+                badgeClass: 'bg-sky-100 text-sky-700 border-sky-200',
+                ts: considerTs(story.createdDate)
+            });
+        }
+
+        const activatedKey = this.getLocalDateKey(story.activatedDate);
+        if (this.isDateKeyInRange(activatedKey, fromKey, toKey)) {
+            events.push({
+                type: 'activated',
+                label: 'Activated',
+                icon: '🚀',
+                badgeClass: 'bg-indigo-100 text-indigo-700 border-indigo-200',
+                ts: considerTs(story.activatedDate)
+            });
+        }
+
+        // State transitions from Azure workItemHistory (if loaded)
+        const rawHistory = (typeof db !== 'undefined' && db.workItemHistory && db.workItemHistory[story.id]) || [];
+        const historyInRange = rawHistory.filter(h => this.isDateKeyInRange(this.getLocalDateKey(h.changedDate), fromKey, toKey));
+        let hasResolvedEvent = false;
+        let hasTestedEvent = false;
+        historyInRange.forEach(h => {
+            const newSt = String(h.newState || '').trim();
+            const lower = newSt.toLowerCase();
+            const ts = considerTs(h.changedDate);
+            if (lower === 'active' && !events.some(e => e.type === 'activated')) {
+                events.push({
+                    type: 'activated',
+                    label: `→ Active`,
+                    icon: '🚀',
+                    badgeClass: 'bg-indigo-100 text-indigo-700 border-indigo-200',
+                    detail: `${h.oldState || 'New'} → ${newSt}`,
+                    ts
+                });
+            } else if (lower === 'resolved') {
+                hasResolvedEvent = true;
+                events.push({
+                    type: 'resolved',
+                    label: 'Resolved',
+                    icon: '✅',
+                    badgeClass: 'bg-emerald-100 text-emerald-700 border-emerald-200',
+                    detail: `${h.oldState || ''} → ${newSt}`,
+                    ts
+                });
+            } else if (lower === 'tested' || lower === 'closed') {
+                hasTestedEvent = true;
+                events.push({
+                    type: 'tested',
+                    label: newSt,
+                    icon: '🧪',
+                    badgeClass: 'bg-teal-100 text-teal-700 border-teal-200',
+                    detail: `${h.oldState || ''} → ${newSt}`,
+                    ts
+                });
+            } else if (newSt) {
+                events.push({
+                    type: 'state_change',
+                    label: `${h.oldState || '?'} → ${newSt}`,
+                    icon: '🔄',
+                    badgeClass: 'bg-violet-100 text-violet-700 border-violet-200',
+                    ts
+                });
+            }
+        });
+
+        // Fallback inference for Resolved/Tested if no history entry was loaded
+        const storyChangedKey = this.getLocalDateKey(story.changedDate);
+        const storyChangedInRange = this.isDateKeyInRange(storyChangedKey, fromKey, toKey);
+        if (storyChangedInRange) {
+            const stateLower = String(story.state || '').toLowerCase();
+            const ts = considerTs(story.changedDate);
+            if (stateLower === 'resolved' && !hasResolvedEvent) {
+                hasResolvedEvent = true;
+                events.push({
+                    type: 'resolved',
+                    label: 'Resolved',
+                    icon: '✅',
+                    badgeClass: 'bg-emerald-100 text-emerald-700 border-emerald-200',
+                    ts
+                });
+            } else if ((stateLower === 'tested' || stateLower === 'closed') && !hasTestedEvent) {
+                hasTestedEvent = true;
+                events.push({
+                    type: 'tested',
+                    label: story.state,
+                    icon: '🧪',
+                    badgeClass: 'bg-teal-100 text-teal-700 border-teal-200',
+                    ts
+                });
+            }
+        }
+
+        // Tasks touched in range
+        const tasksUpdated = [];
+        let devTasksCount = 0;
+        let testTasksCount = 0;
+        (story.tasks || []).forEach(task => {
+            const tChangedKey = this.getLocalDateKey(task['Changed Date']);
+            const tCreatedKey = this.getLocalDateKey(task['Created Date']);
+            const tActivatedKey = this.getLocalDateKey(task['Activated Date']);
+            const tResolvedKey = this.getLocalDateKey(task['Resolved Date'] || task['CustomResolvedDate']);
+            const tTestedKey = this.getLocalDateKey(task['Tested Date']);
+
+            const inRange =
+                this.isDateKeyInRange(tChangedKey, fromKey, toKey) ||
+                this.isDateKeyInRange(tCreatedKey, fromKey, toKey) ||
+                this.isDateKeyInRange(tActivatedKey, fromKey, toKey) ||
+                this.isDateKeyInRange(tResolvedKey, fromKey, toKey) ||
+                this.isDateKeyInRange(tTestedKey, fromKey, toKey);
+
+            if (inRange) {
+                tasksUpdated.push(task);
+                const activity = String(task['Activity'] || '').toLowerCase();
+                if (activity === 'testing' || activity === 'preparation') testTasksCount++;
+                else devTasksCount++;
+
+                considerTs(task['Changed Date'] || task['Tested Date'] || task['Resolved Date'] || task['Activated Date'] || task['Created Date']);
+            }
+        });
+
+        if (tasksUpdated.length > 0) {
+            events.push({
+                type: 'task',
+                label: `${tasksUpdated.length} Task${tasksUpdated.length > 1 ? 's' : ''}`,
+                icon: '🔧',
+                badgeClass: 'bg-amber-100 text-amber-800 border-amber-200',
+                ts: latestTs
+            });
+        }
+
+        // Pull Requests touched in range
+        const allPRs = Array.isArray(story.pullRequests) ? story.pullRequests : [];
+        const activePrCount = allPRs.filter(pr => pr && pr.status === 'active').length;
+        const prsTouched = allPRs.filter(pr => {
+            if (!pr) return false;
+            const cKey = this.getLocalDateKey(pr.creationDate);
+            const clKey = this.getLocalDateKey(pr.closedDate);
+            if (this.isDateKeyInRange(cKey, fromKey, toKey) || this.isDateKeyInRange(clKey, fromKey, toKey)) {
+                considerTs(pr.closedDate || pr.creationDate);
+                return true;
+            }
+            return false;
+        });
+
+        if (prsTouched.length > 0) {
+            events.push({
+                type: 'pr',
+                label: `${prsTouched.length} PR${prsTouched.length > 1 ? 's' : ''}`,
+                icon: '🔀',
+                badgeClass: 'bg-fuchsia-100 text-fuchsia-700 border-fuchsia-200',
+                ts: latestTs
+            });
+        }
+
+        const hasActivity = storyChangedInRange || events.length > 0 || tasksUpdated.length > 0 || prsTouched.length > 0;
+        if (!hasActivity) return null;
+
+        if (events.length === 0) {
+            events.push({
+                type: 'updated',
+                label: 'Updated',
+                icon: '📝',
+                badgeClass: 'bg-slate-100 text-slate-600 border-slate-200',
+                ts: considerTs(story.changedDate)
+            });
+        }
+
+        const isDelayed = !!(
+            story.calc &&
+            story.calc.finalEnd instanceof Date &&
+            new Date() > story.calc.finalEnd &&
+            !['Tested', 'Closed'].includes(story.state)
+        );
+
+        const movedForward = hasResolvedEvent || hasTestedEvent;
+        const newlyStarted = events.some(e => e.type === 'created' || e.type === 'activated');
+
+        return {
+            story,
+            latestTs,
+            events,
+            eventTypes: [...new Set(events.map(e => e.type))],
+            tasksUpdated,
+            devTasksCount,
+            testTasksCount,
+            prsTouched,
+            activePrCount,
+            historyInRange,
+            isDelayed,
+            movedForward,
+            newlyStarted
+        };
+    },
+    getDailyActivityEntries(fromKey, toKey) {
+        const nonBacklog = currentData.filter(s => !isBacklogStory(s) && isRegularStory(s));
+        const entries = [];
+        nonBacklog.forEach(story => {
+            const entry = this.analyzeStoryActivityInRange(story, fromKey, toKey);
+            if (entry) entries.push(entry);
+        });
+        entries.sort((a, b) => (b.latestTs || 0) - (a.latestTs || 0));
+        return entries;
+    },
+    filterDailyActivityEntries(entries) {
+        const st = this.getDailyActivityState();
+        const q = (st.search || '').trim().toLowerCase();
+        return entries.filter(entry => {
+            const s = entry.story;
+            if (st.status !== 'all' && s.state !== st.status) return false;
+            if (st.branch !== 'all' && (s.branch || 'N/A') !== st.branch) return false;
+            if (st.area !== 'all' && (s.area || 'General') !== st.area) return false;
+            if (st.customer !== 'all' && (s.customer || 'General') !== st.customer) return false;
+            if (st.owner !== 'all' && s.assignedTo !== st.owner && s.tester !== st.owner) return false;
+            if (st.eventType !== 'all' && !entry.eventTypes.includes(st.eventType)) return false;
+            if (st.onlyDelayed && !entry.isDelayed) return false;
+            if (q) {
+                const hay = `#${s.id} ${s.id} ${s.title || ''} ${s.assignedTo || ''} ${s.tester || ''} ${s.branch || ''} ${s.area || ''} ${s.customer || ''}`.toLowerCase();
+                if (!hay.includes(q)) return false;
+            }
+            return true;
+        });
+    },
     renderDailyActivity() {
         const container = document.getElementById('daily-activity-container');
         if (!container) return;
-        const today = new Date();
-        const todayStr = today.toISOString().split('T')[0];
-        const activities = [];
-        const nonBacklog = currentData.filter(s => !isBacklogStory(s) && isRegularStory(s));
-        nonBacklog.forEach(story => {
-            let hasActivityToday = false;
-            const storyDate = story.changedDate ? new Date(story.changedDate).toISOString().split('T')[0] : null;
-            if (storyDate === todayStr) hasActivityToday = true;
-            if (story.tasks && story.tasks.length > 0) {
-                const taskChangedToday = story.tasks.some(task => {
-                    if (!task['Changed Date']) return false;
-                    const taskDate = new Date(task['Changed Date']).toISOString().split('T')[0];
-                    return taskDate === todayStr;
-                });
-                if (taskChangedToday) hasActivityToday = true;
-            }
-            if (hasActivityToday) activities.push(story);
-        });
-        if (activities.length === 0) {
-            container.innerHTML = `<div class="bg-white p-10 rounded-xl border-2 border-dashed border-gray-200 text-center text-gray-400">No updates recorded for today (${escapeHtml(todayStr)})</div>`;
+
+        const st = this.getDailyActivityState();
+        const range = this.getDailyActivityRange();
+        const allEntries = this.getDailyActivityEntries(range.fromKey, range.toKey);
+        const prevEntries = this.getDailyActivityEntries(range.prevFromKey, range.prevToKey);
+        const filteredEntries = this.filterDailyActivityEntries(allEntries);
+
+        // Save last entries for Copy Summary / Export without recomputing unnecessarily
+        this._lastDailyRange = range;
+        this._lastDailyEntries = allEntries;
+        this._lastDailyFiltered = filteredEntries;
+
+        // Build 7-day strip ending today
+        const last7Days = [];
+        for (let i = 6; i >= 0; i--) {
+            const dk = this.shiftLocalDateKey(range.todayKey, -i);
+            const [y, m, d] = dk.split('-').map(Number);
+            const dt = new Date(y, m - 1, d);
+            const count = this.getDailyActivityEntries(dk, dk).length;
+            last7Days.push({
+                dateKey: dk,
+                dayName: dt.toLocaleDateString('en-US', { weekday: 'short' }),
+                dayNum: dt.getDate(),
+                count,
+                isToday: dk === range.todayKey,
+                isSelected: dk >= range.fromKey && dk <= range.toKey
+            });
+        }
+
+        const multiDay = range.fromKey !== range.toKey;
+        const activeFilterCount = [
+            st.status !== 'all',
+            st.branch !== 'all',
+            st.area !== 'all',
+            st.customer !== 'all',
+            st.owner !== 'all',
+            st.eventType !== 'all',
+            st.onlyDelayed,
+            !!(st.search || '').trim()
+        ].filter(Boolean).length;
+
+        let html = '';
+        html += this.renderDailyControlsBar(st, range, last7Days);
+
+        if (allEntries.length === 0) {
+            html += `
+                <div class="bg-white p-12 rounded-2xl border-2 border-dashed border-slate-200 text-center">
+                    <div class="text-4xl mb-3">📭</div>
+                    <div class="text-slate-600 font-bold text-base">No activity recorded for ${escapeHtml(range.label)}</div>
+                    <p class="text-slate-400 text-xs mt-1">Try selecting a wider range like <strong>Last 3 Days</strong> or clicking an active day in the 7-day strip above.</p>
+                </div>`;
+            container.innerHTML = html;
             return;
         }
-        const grouped = activities.reduce((acc, item) => {
-            const branch = item.branch || "N/A";
-            const area = item.area || "General";
-            const customer = item.customer || "General";
+
+        html += this.renderDailyHighlightsBanner(allEntries, range);
+        html += this.renderDailyActivitySummary(allEntries, filteredEntries, prevEntries, st);
+        html += this.renderDailyFilterBar(allEntries, filteredEntries, st, activeFilterCount);
+
+        if (filteredEntries.length === 0) {
+            html += `
+                <div class="bg-white p-10 rounded-2xl border border-slate-200 text-center">
+                    <div class="text-3xl mb-2">🔍</div>
+                    <div class="text-slate-600 font-bold">No items match your current filters</div>
+                    <button onclick="ui.clearDailyActivityFilters()" class="mt-3 px-4 py-1.5 rounded-lg bg-google-blue text-white text-xs font-bold hover:opacity-90">Clear all filters</button>
+                </div>`;
+            container.innerHTML = html;
+            return;
+        }
+
+        if (st.view === 'timeline') {
+            html += this.renderDailyTimelineView(filteredEntries, multiDay);
+        } else if (st.view === 'standup') {
+            html += this.renderDailyStandupView(filteredEntries, multiDay);
+        } else {
+            html += this.renderDailyGroupedView(filteredEntries, multiDay, st);
+        }
+
+        container.innerHTML = html;
+    },
+    renderDailyControlsBar(st, range, last7Days) {
+        const maxCount = Math.max(1, ...last7Days.map(d => d.count));
+        const presets = [
+            { id: 'today', label: 'Today' },
+            { id: 'yesterday', label: 'Yesterday' },
+            { id: 'last3', label: 'Last 3 Days' },
+            { id: 'last7', label: 'Last 7 Days' }
+        ];
+        const views = [
+            { id: 'grouped', icon: '🗂️', label: 'Grouped' },
+            { id: 'timeline', icon: '🕒', label: 'Timeline' },
+            { id: 'standup', icon: '👥', label: 'Standup' }
+        ];
+
+        return `
+        <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <!-- Date Presets + Custom Date Range -->
+                <div class="flex flex-wrap items-center gap-2">
+                    <div class="inline-flex bg-slate-100 p-1 rounded-xl gap-1">
+                        ${presets.map(p => `
+                            <button onclick="ui.setDailyActivityPreset('${p.id}')" class="px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${st.preset === p.id ? 'bg-google-blue text-white shadow-sm' : 'text-slate-600 hover:bg-white'}">
+                                ${p.label}
+                            </button>
+                        `).join('')}
+                    </div>
+                    <div class="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2 py-1">
+                        <input id="daily-date-from" type="date" value="${escapeHtml(range.fromKey)}" onchange="ui.updateDailyActivityDateRange()" class="bg-transparent text-xs font-semibold text-slate-700 outline-none cursor-pointer">
+                        <span class="text-slate-300 text-xs">→</span>
+                        <input id="daily-date-to" type="date" value="${escapeHtml(range.toKey)}" onchange="ui.updateDailyActivityDateRange()" class="bg-transparent text-xs font-semibold text-slate-700 outline-none cursor-pointer">
+                    </div>
+                </div>
+
+                <!-- View Switcher -->
+                <div class="inline-flex bg-slate-100 p-1 rounded-xl gap-1 self-start lg:self-auto">
+                    ${views.map(v => `
+                        <button onclick="ui.setDailyActivityView('${v.id}')" class="px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${st.view === v.id ? 'bg-white text-google-blue shadow-sm' : 'text-slate-600 hover:text-slate-900'}">
+                            <span>${v.icon}</span><span>${v.label}</span>
+                        </button>
+                    `).join('')}
+                </div>
+            </div>
+
+            <!-- Interactive 7-Day Activity Strip -->
+            <div class="border-t border-slate-100 pt-3">
+                <div class="flex items-center justify-between mb-2">
+                    <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">7-Day Activity Pulse (click any day to jump)</span>
+                    <span class="text-[10px] font-semibold text-slate-500">${escapeHtml(range.label)}</span>
+                </div>
+                <div class="grid grid-cols-7 gap-2 items-end">
+                    ${last7Days.map(d => {
+                        const barH = d.count === 0 ? 6 : Math.max(16, Math.round((d.count / maxCount) * 44));
+                        const barColor = d.isSelected ? 'bg-google-blue' : (d.count > 0 ? 'bg-blue-200 group-hover:bg-blue-400' : 'bg-slate-200');
+                        return `
+                        <button onclick="ui.selectDailyActivityDate('${d.dateKey}')" title="${d.dateKey}: ${d.count} stories" class="group flex flex-col items-center gap-1 p-1.5 rounded-xl transition-all ${d.isSelected ? 'bg-blue-50 ring-1 ring-google-blue/40' : 'hover:bg-slate-50'}">
+                            <span class="text-[10px] font-black ${d.isSelected ? 'text-google-blue' : 'text-slate-600'}">${d.count}</span>
+                            <div class="w-full max-w-[36px] h-[46px] flex items-end justify-center">
+                                <div class="w-full rounded-t-md transition-all ${barColor}" style="height:${barH}px"></div>
+                            </div>
+                            <div class="text-[9px] font-bold ${d.isToday ? 'text-google-blue' : 'text-slate-400'}">${d.dayName} ${d.dayNum}</div>
+                        </button>`;
+                    }).join('')}
+                </div>
+            </div>
+        </div>`;
+    },
+    renderDailyHighlightsBanner(entries, range) {
+        const areaCounts = {};
+        let delayedCount = 0;
+        let movedCount = 0;
+        let prCount = 0;
+        let taskCount = 0;
+        entries.forEach(e => {
+            const area = e.story.area || 'General';
+            areaCounts[area] = (areaCounts[area] || 0) + 1;
+            if (e.isDelayed) delayedCount++;
+            if (e.movedForward) movedCount++;
+            prCount += e.prsTouched.length;
+            taskCount += e.tasksUpdated.length;
+        });
+        const topArea = Object.entries(areaCounts).sort((a, b) => b[1] - a[1])[0];
+        const parts = [];
+        if (topArea) parts.push(`🔥 Most active area: <strong>${escapeHtml(topArea[0])}</strong> (${topArea[1]})`);
+        if (movedCount > 0) parts.push(`✅ <strong>${movedCount}</strong> moved to Resolved/Tested`);
+        if (taskCount > 0) parts.push(`🔧 <strong>${taskCount}</strong> tasks updated`);
+        if (prCount > 0) parts.push(`🔀 <strong>${prCount}</strong> PRs touched`);
+        if (delayedCount > 0) parts.push(`⚠️ <strong class="text-red-600">${delayedCount} delayed</strong> stor${delayedCount > 1 ? 'ies' : 'y'} touched`);
+
+        if (parts.length === 0) return '';
+        return `
+        <div class="bg-slate-900 text-slate-100 px-4 py-2.5 rounded-xl flex flex-wrap items-center gap-x-4 gap-y-1 text-xs shadow-sm">
+            <span class="text-[10px] font-black uppercase tracking-widest text-amber-300">Highlights</span>
+            <span class="flex flex-wrap items-center gap-x-3 gap-y-1">${parts.join('<span class="text-slate-600">•</span>')}</span>
+        </div>`;
+    },
+    renderDeltaBadge(curr, prev) {
+        const diff = curr - prev;
+        if (diff === 0) return `<span class="text-[10px] font-bold text-slate-400 bg-slate-100 px-1.5 py-0.5 rounded-full">= vs prev</span>`;
+        if (diff > 0) return `<span class="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded-full">+${diff} ▲</span>`;
+        return `<span class="text-[10px] font-bold text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded-full">${diff} ▼</span>`;
+    },
+    renderDailyActivitySummary(allEntries, filteredEntries, prevEntries, st) {
+        const total = allEntries.length;
+        const prevTotal = prevEntries.length;
+
+        const movedForward = allEntries.filter(e => e.movedForward).length;
+        const prevMovedForward = prevEntries.filter(e => e.movedForward).length;
+
+        const newlyStarted = allEntries.filter(e => e.newlyStarted).length;
+        const prevNewlyStarted = prevEntries.filter(e => e.newlyStarted).length;
+
+        const devTasks = allEntries.reduce((s, e) => s + e.devTasksCount, 0);
+        const testTasks = allEntries.reduce((s, e) => s + e.testTasksCount, 0);
+        const totalTasks = devTasks + testTasks;
+        const prevTotalTasks = prevEntries.reduce((s, e) => s + e.devTasksCount + e.testTasksCount, 0);
+
+        const delayedTouched = allEntries.filter(e => e.isDelayed).length;
+        const prevDelayed = prevEntries.filter(e => e.isDelayed).length;
+
+        const states = allEntries.reduce((acc, e) => { acc[e.story.state] = (acc[e.story.state] || 0) + 1; return acc; }, {});
+        const branchStatsMap = {};
+        const areaStatsMap = {};
+        allEntries.forEach(e => {
+            const b = e.story.branch || 'N/A';
+            const a = e.story.area || 'General';
+            branchStatsMap[b] = (branchStatsMap[b] || 0) + 1;
+            areaStatsMap[a] = (areaStatsMap[a] || 0) + 1;
+        });
+        const branchStats = Object.entries(branchStatsMap).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count);
+        const areaStats = Object.entries(areaStatsMap).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count);
+
+        const visibleBranches = st.showAllBranches ? branchStats : branchStats.slice(0, 6);
+        const visibleAreas = st.showAllAreas ? areaStats : areaStats.slice(0, 6);
+
+        return `
+        <!-- KPI Cards -->
+        <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
+            <div class="bg-gradient-to-br from-blue-50 to-blue-100 p-4 rounded-2xl border border-blue-200 shadow-sm">
+                <div class="flex items-center justify-between">
+                    <span class="text-[10px] font-bold uppercase tracking-wider text-blue-700">Active Stories</span>
+                    ${this.renderDeltaBadge(total, prevTotal)}
+                </div>
+                <div class="text-3xl font-black text-slate-900 mt-1.5">${total}</div>
+                <div class="text-[10px] text-blue-700/80 mt-1 font-medium">${filteredEntries.length !== total ? `${filteredEntries.length} shown after filters` : 'All matching criteria'}</div>
+            </div>
+
+            <button onclick="ui.setDailyActivityFilter('eventType', '${st.eventType === 'resolved' ? 'all' : 'resolved'}')" class="text-left bg-white p-4 rounded-2xl border ${st.eventType === 'resolved' ? 'border-emerald-400 ring-2 ring-emerald-200' : 'border-slate-200'} hover:border-emerald-300 transition-all shadow-sm">
+                <div class="flex items-center justify-between">
+                    <span class="text-[10px] font-bold uppercase tracking-wider text-emerald-700">Moved Forward</span>
+                    ${this.renderDeltaBadge(movedForward, prevMovedForward)}
+                </div>
+                <div class="text-3xl font-black text-emerald-600 mt-1.5">${movedForward}</div>
+                <div class="text-[10px] text-slate-400 mt-1">Resolved / Tested</div>
+            </button>
+
+            <button onclick="ui.setDailyActivityFilter('eventType', '${st.eventType === 'activated' ? 'all' : 'activated'}')" class="text-left bg-white p-4 rounded-2xl border ${st.eventType === 'activated' ? 'border-indigo-400 ring-2 ring-indigo-200' : 'border-slate-200'} hover:border-indigo-300 transition-all shadow-sm">
+                <div class="flex items-center justify-between">
+                    <span class="text-[10px] font-bold uppercase tracking-wider text-indigo-700">Started</span>
+                    ${this.renderDeltaBadge(newlyStarted, prevNewlyStarted)}
+                </div>
+                <div class="text-3xl font-black text-indigo-600 mt-1.5">${newlyStarted}</div>
+                <div class="text-[10px] text-slate-400 mt-1">Created / Activated</div>
+            </button>
+
+            <button onclick="ui.setDailyActivityFilter('eventType', '${st.eventType === 'task' ? 'all' : 'task'}')" class="text-left bg-white p-4 rounded-2xl border ${st.eventType === 'task' ? 'border-amber-400 ring-2 ring-amber-200' : 'border-slate-200'} hover:border-amber-300 transition-all shadow-sm">
+                <div class="flex items-center justify-between">
+                    <span class="text-[10px] font-bold uppercase tracking-wider text-amber-700">Tasks Touched</span>
+                    ${this.renderDeltaBadge(totalTasks, prevTotalTasks)}
+                </div>
+                <div class="text-3xl font-black text-amber-600 mt-1.5">${totalTasks}</div>
+                <div class="text-[10px] text-slate-500 mt-1 font-medium">Dev: ${devTasks} • Test: ${testTasks}</div>
+            </button>
+
+            <button onclick="ui.setDailyActivityFilter('onlyDelayed')" class="text-left bg-white p-4 rounded-2xl border ${st.onlyDelayed ? 'border-red-400 ring-2 ring-red-200 bg-red-50/40' : 'border-slate-200'} hover:border-red-300 transition-all shadow-sm col-span-2 md:col-span-1">
+                <div class="flex items-center justify-between">
+                    <span class="text-[10px] font-bold uppercase tracking-wider text-red-600">Delayed Touched</span>
+                    ${this.renderDeltaBadge(delayedTouched, prevDelayed)}
+                </div>
+                <div class="text-3xl font-black text-red-600 mt-1.5">${delayedTouched}</div>
+                <div class="text-[10px] text-slate-400 mt-1">${st.onlyDelayed ? 'Filtering delayed only' : 'Click to filter delayed'}</div>
+            </button>
+        </div>
+
+        <!-- Status Breakdown (Clickable Cross-Filter) -->
+        <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+            <div class="flex items-center justify-between mb-2.5">
+                <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Status Breakdown (click to filter)</span>
+                ${st.status !== 'all' ? `<button onclick="ui.setDailyActivityFilter('status', 'all')" class="text-[10px] font-bold text-google-blue hover:underline">Reset status</button>` : ''}
+            </div>
+            <div class="flex flex-wrap gap-2">
+                ${Object.entries(states).sort((a, b) => b[1] - a[1]).map(([state, count]) => {
+                    const active = st.status === state;
+                    return `
+                    <button onclick="ui.setDailyActivityFilter('status', '${escapeHtml(state).replace(/'/g, "\\'")}')" class="px-3 py-2 rounded-xl border transition-all flex items-center gap-2 ${active ? 'bg-google-blue text-white border-google-blue shadow-sm' : 'bg-slate-50 border-slate-200 hover:border-google-blue text-slate-700'}">
+                        <span class="text-[11px] font-bold">${escapeHtml(state)}</span>
+                        <span class="text-xs font-black px-1.5 py-0.5 rounded-full ${active ? 'bg-white/25 text-white' : 'bg-white text-google-blue border border-slate-100'}">${count}</span>
+                    </button>`;
+                }).join('')}
+            </div>
+        </div>
+
+        <!-- Interactive Branches & Areas Summary -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+                <div class="text-[10px] text-google-blue font-bold uppercase mb-3 flex items-center justify-between">
+                    <span>📊 Branches Summary (${branchStats.length})</span>
+                    ${branchStats.length > 6 ? `<button onclick="ui.toggleDailySummaryExpand('branches')" class="text-[10px] font-bold hover:underline">${st.showAllBranches ? 'Show top 6' : `Show all (${branchStats.length})`}</button>` : ''}
+                </div>
+                <div class="space-y-2.5">
+                    ${visibleBranches.map(branch => {
+                        const width = total > 0 ? Math.round((branch.count / total) * 100) : 0;
+                        const active = st.branch === branch.name;
+                        const safeBranch = escapeHtml(branch.name).replace(/'/g, "\\'");
+                        return `
+                        <button onclick="ui.setDailyActivityFilter('branch', '${safeBranch}')" class="w-full text-left group p-1.5 -mx-1.5 rounded-lg transition-all ${active ? 'bg-blue-50 ring-1 ring-google-blue/40' : 'hover:bg-slate-50'}">
+                            <div class="flex justify-between text-[11px] mb-1 font-bold ${active ? 'text-google-blue' : 'text-slate-700'}">
+                                <span class="truncate pr-2">${escapeHtml(branch.name)}</span>
+                                <span>${branch.count} <span class="text-slate-400 font-normal">(${width}%)</span></span>
+                            </div>
+                            <div class="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+                                <div class="${active ? 'bg-google-blue' : 'bg-blue-400 group-hover:bg-google-blue'} h-full rounded-full transition-all" style="width:${width}%"></div>
+                            </div>
+                        </button>`;
+                    }).join('')}
+                </div>
+            </div>
+
+            <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+                <div class="text-[10px] text-purple-600 font-bold uppercase mb-3 flex items-center justify-between">
+                    <span>📂 Areas Summary (${areaStats.length})</span>
+                    ${areaStats.length > 6 ? `<button onclick="ui.toggleDailySummaryExpand('areas')" class="text-[10px] font-bold hover:underline">${st.showAllAreas ? 'Show top 6' : `Show all (${areaStats.length})`}</button>` : ''}
+                </div>
+                <div class="space-y-2.5">
+                    ${visibleAreas.map(area => {
+                        const width = total > 0 ? Math.round((area.count / total) * 100) : 0;
+                        const active = st.area === area.name;
+                        const safeArea = escapeHtml(area.name).replace(/'/g, "\\'");
+                        return `
+                        <button onclick="ui.setDailyActivityFilter('area', '${safeArea}')" class="w-full text-left group p-1.5 -mx-1.5 rounded-lg transition-all ${active ? 'bg-purple-50 ring-1 ring-purple-400/50' : 'hover:bg-slate-50'}">
+                            <div class="flex justify-between text-[11px] mb-1 font-bold ${active ? 'text-purple-700' : 'text-slate-700'}">
+                                <span class="truncate pr-2">${escapeHtml(area.name)}</span>
+                                <span>${area.count} <span class="text-slate-400 font-normal">(${width}%)</span></span>
+                            </div>
+                            <div class="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+                                <div class="${active ? 'bg-purple-600' : 'bg-purple-400 group-hover:bg-purple-600'} h-full rounded-full transition-all" style="width:${width}%"></div>
+                            </div>
+                        </button>`;
+                    }).join('')}
+                </div>
+            </div>
+        </div>`;
+    },
+    renderDailyFilterBar(allEntries, filteredEntries, st, activeFilterCount) {
+        const owners = [...new Set(allEntries.flatMap(e => [e.story.assignedTo, e.story.tester]).filter(n => n && n !== 'Unassigned'))].sort();
+        const customers = [...new Set(allEntries.map(e => e.story.customer || 'General'))].sort();
+        const eventTypes = [
+            { id: 'all', label: 'All Events' },
+            { id: 'created', label: '🆕 Created' },
+            { id: 'activated', label: '🚀 Activated' },
+            { id: 'resolved', label: '✅ Resolved' },
+            { id: 'tested', label: '🧪 Tested / Closed' },
+            { id: 'state_change', label: '🔄 State Changed' },
+            { id: 'task', label: '🔧 Tasks Updated' },
+            { id: 'pr', label: '🔀 PR Activity' }
+        ];
+
+        return `
+        <div class="bg-white p-3 rounded-2xl border border-slate-200 shadow-sm flex flex-wrap items-center gap-2.5">
+            <div class="relative flex-1 min-w-[200px]">
+                <input
+                    id="daily-search-input"
+                    type="text"
+                    value="${escapeHtml(st.search)}"
+                    oninput="ui._dailySearchDebounced(this.value)"
+                    placeholder="Search #ID, title, owner, customer..."
+                    class="w-full pl-3 pr-3 py-1.5 text-xs border border-slate-200 rounded-xl bg-slate-50 focus:bg-white focus:border-google-blue outline-none"
+                >
+            </div>
+            <select onchange="ui.setDailyActivityFilter('eventType', this.value)" class="form-input form-input-sm w-auto text-xs">
+                ${eventTypes.map(ev => `<option value="${ev.id}" ${st.eventType === ev.id ? 'selected' : ''}>${ev.label}</option>`).join('')}
+            </select>
+            <select onchange="ui.setDailyActivityFilter('owner', this.value)" class="form-input form-input-sm w-auto text-xs">
+                <option value="all" ${st.owner === 'all' ? 'selected' : ''}>All Owners</option>
+                ${owners.map(o => `<option value="${escapeHtml(o)}" ${st.owner === o ? 'selected' : ''}>${escapeHtml(o)}</option>`).join('')}
+            </select>
+            <select onchange="ui.setDailyActivityFilter('customer', this.value)" class="form-input form-input-sm w-auto text-xs">
+                <option value="all" ${st.customer === 'all' ? 'selected' : ''}>All Customers</option>
+                ${customers.map(c => `<option value="${escapeHtml(c)}" ${st.customer === c ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
+            </select>
+            <button onclick="ui.setDailyActivityFilter('onlyDelayed')" class="px-3 py-1.5 rounded-xl text-xs font-bold border transition-all ${st.onlyDelayed ? 'bg-red-600 text-white border-red-600' : 'bg-white text-slate-600 border-slate-200 hover:border-red-300'}">
+                ⚠️ Delayed Only
+            </button>
+            ${activeFilterCount > 0 ? `
+                <button onclick="ui.clearDailyActivityFilters()" class="px-3 py-1.5 rounded-xl text-xs font-bold text-google-blue bg-blue-50 hover:bg-blue-100 transition-all">
+                    Clear (${activeFilterCount})
+                </button>` : ''}
+            <span class="ml-auto text-[11px] font-bold text-slate-400">Showing ${filteredEntries.length} / ${allEntries.length}</span>
+        </div>`;
+    },
+    _dailySearchDebounced(val) {
+        const st = this.getDailyActivityState();
+        st.search = val;
+        if (this._dailySearchTimer) clearTimeout(this._dailySearchTimer);
+        this._dailySearchTimer = setTimeout(() => {
+            this.renderDailyActivity();
+            const input = document.getElementById('daily-search-input');
+            if (input) {
+                input.focus();
+                input.setSelectionRange(input.value.length, input.value.length);
+            }
+        }, 180);
+    },
+    renderDailyGroupedView(entries, multiDay, st) {
+        const grouped = entries.reduce((acc, entry) => {
+            const s = entry.story;
+            const branch = s.branch || 'N/A';
+            const area = s.area || 'General';
+            const customer = s.customer || 'General';
             if (!acc[branch]) acc[branch] = {};
             if (!acc[branch][area]) acc[branch][area] = {};
             if (!acc[branch][area][customer]) acc[branch][area][customer] = [];
-            acc[branch][area][customer].push(item);
+            acc[branch][area][customer].push(entry);
             return acc;
         }, {});
-        let html = this.renderDailyActivitySummary(activities, grouped);
-        html += `<div class="space-y-6 mt-6">`;
-        for (const branch in grouped) {
-            const branchItemsCount = Object.values(grouped[branch]).reduce((sum, area) => sum + Object.values(area).reduce((s, cust) => s + cust.length, 0), 0);
+
+        let html = `<div class="space-y-4">`;
+        const branchNames = Object.keys(grouped).sort((a, b) => {
+            const countA = Object.values(grouped[a]).reduce((s, area) => s + Object.values(area).reduce((cs, arr) => cs + arr.length, 0), 0);
+            const countB = Object.values(grouped[b]).reduce((s, area) => s + Object.values(area).reduce((cs, arr) => cs + arr.length, 0), 0);
+            return countB - countA;
+        });
+
+        branchNames.forEach(branch => {
+            const branchEntries = Object.values(grouped[branch]).flatMap(area => Object.values(area).flat());
+            const delayedInBranch = branchEntries.filter(e => e.isDelayed).length;
+            const isCollapsed = !!st.collapsedBranches[branch];
+            const safeBranch = escapeHtml(branch).replace(/'/g, "\\'");
+
             html += `
-            <div class="card overflow-hidden">
-                <div class="bg-slate-50 px-4 py-2 border-b border-slate-200 flex justify-between items-center">
-                    <span class="font-bold text-slate-700 text-sm"><i class="fas fa-code-branch mr-2 text-google-blue"></i>${escapeHtml(branch)}</span>
-                    <span class="bg-google-blue text-white text-[10px] px-2 py-0.5 rounded-full font-bold">${branchItemsCount} Today</span>
-                </div>
-                <div class="p-4 space-y-4">`;
-            for (const area in grouped[branch]) {
-                html += `<div><h4 class="text-xs font-black text-google-blue mb-2 uppercase tracking-tighter italic underline">${escapeHtml(area)}</h4>`;
-                for (const customer in grouped[branch][area]) {
-                    html += `<div class="ml-2 mb-3"><div class="text-[11px] font-bold text-slate-400 mb-2 border-l-2 border-slate-200 pl-2 tracking-widest uppercase">Target: ${escapeHtml(customer)}</div>`;
-                    grouped[branch][area][customer].forEach(story => {
-                        html += this.renderStoryCard(story);
-                    });
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                <button onclick="ui.toggleDailyBranchCollapse('${safeBranch}')" class="w-full bg-slate-50 hover:bg-slate-100 px-4 py-3 border-b border-slate-200 flex justify-between items-center transition-colors">
+                    <span class="font-bold text-slate-800 text-sm flex items-center gap-2">
+                        <span class="text-slate-400 text-xs">${isCollapsed ? '▶' : '▼'}</span>
+                        <span>🌿 ${escapeHtml(branch)}</span>
+                    </span>
+                    <div class="flex items-center gap-2">
+                        ${delayedInBranch > 0 ? `<span class="bg-red-100 text-red-700 text-[10px] px-2 py-0.5 rounded-full font-bold">⚠️ ${delayedInBranch} Delayed</span>` : ''}
+                        <span class="bg-google-blue text-white text-[10px] px-2.5 py-0.5 rounded-full font-bold">${branchEntries.length}</span>
+                    </div>
+                </button>`;
+
+            if (!isCollapsed) {
+                html += `<div class="p-4 space-y-5">`;
+                for (const area in grouped[branch]) {
+                    const areaCount = Object.values(grouped[branch][area]).reduce((sum, arr) => sum + arr.length, 0);
+                    html += `<div>
+                        <div class="flex items-center gap-2 mb-2.5">
+                            <h4 class="text-xs font-black text-google-blue uppercase tracking-wider">${escapeHtml(area)}</h4>
+                            <span class="text-[10px] font-bold text-slate-400">(${areaCount})</span>
+                        </div>`;
+                    for (const customer in grouped[branch][area]) {
+                        html += `<div class="ml-2 mb-3">
+                            <div class="text-[10px] font-bold text-slate-400 mb-2 border-l-2 border-slate-200 pl-2 tracking-widest uppercase">Target: ${escapeHtml(customer)}</div>
+                            <div class="grid grid-cols-1 xl:grid-cols-2 gap-2.5">`;
+                        grouped[branch][area][customer].forEach(entry => {
+                            html += this.renderStoryCard(entry, { multiDay });
+                        });
+                        html += `</div></div>`;
+                    }
                     html += `</div>`;
                 }
                 html += `</div>`;
             }
-            html += `</div></div>`;
-        }
+            html += `</div>`;
+        });
         html += `</div>`;
-        container.innerHTML = html;
+        return html;
     },
-    renderDailyActivitySummary(activities, grouped) {
-        const total = activities.length;
-        const states = activities.reduce((acc, s) => { acc[s.state] = (acc[s.state] || 0) + 1; return acc; }, {});
-        const branchStatsMap = {};
-        activities.forEach(s => {
-            const branchName = s.branch || "Unknown";
-            branchStatsMap[branchName] = (branchStatsMap[branchName] || 0) + 1;
-        });
-        const branchStats = Object.entries(branchStatsMap).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count);
-        const areaStatsMap = {};
-        activities.forEach(s => {
-            const areaName = s.area || "General";
-            areaStatsMap[areaName] = (areaStatsMap[areaName] || 0) + 1;
-        });
-        const areaStats = Object.entries(areaStatsMap).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count);
-        // UPDATED: Light background for Total Daily Activities
+    renderDailyTimelineView(entries, multiDay) {
+        const sorted = [...entries].sort((a, b) => (b.latestTs || 0) - (a.latestTs || 0));
         return `
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
-            <div class="bg-gradient-to-br from-blue-100 to-blue-200 p-5 rounded-2xl shadow-lg text-slate-800">
-                <div class="text-[10px] opacity-80 font-bold uppercase tracking-widest text-center">Total Daily Activities</div>
-                <div class="text-5xl font-black mt-2 text-center">${total}</div>
-                <div class="text-[10px] mt-3 bg-white/50 text-center px-2 py-1 rounded-md">Matching all charts below</div>
-            </div>
-            <div class="col-span-1 md:col-span-2 bg-white p-4 rounded-2xl shadow-sm border border-slate-100">
-                <div class="text-[10px] text-gray-400 font-bold uppercase mb-3">Status Breakdown</div>
-                <div class="flex flex-wrap gap-2">${Object.entries(states).map(([state, count]) => `
-                    <div class="bg-slate-50 px-3 py-2 rounded-xl border border-slate-100 flex-1 min-w-[100px]">
-                        <div class="text-[9px] font-bold text-slate-500 truncate">${escapeHtml(state)}</div>
-                        <div class="text-lg font-black text-google-blue">${count}</div>
-                    </div>
-                `).join('')}</div>
-            </div>
-        </div>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-8">
-            <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-100">
-                <div class="text-[10px] text-google-blue font-bold uppercase mb-2 flex justify-between"><span>📊 Branches Summary</span><span>Sum: ${branchStats.reduce((a, b) => a + b.count, 0)}</span></div>
-                <div class="space-y-3 mt-2">${branchStats.slice(0, 5).map(branch => {
-                    const width = (branch.count / total) * 100;
-                    return `<div><div class="flex justify-between text-[10px] mb-1 font-bold text-slate-600"><span class="truncate pr-2">${escapeHtml(branch.name)}</span><span>${branch.count}</span></div><div class="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden"><div class="bg-google-blue h-full rounded-full" style="width: ${width}%"></div></div></div>`;
-                }).join('')}</div>
-            </div>
-            <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-100">
-                <div class="text-[10px] text-purple-600 font-bold uppercase mb-2 flex justify-between"><span>📂 Areas Summary</span><span>Sum: ${areaStats.reduce((a, b) => a + b.count, 0)}</span></div>
-                <div class="space-y-3 mt-2">${areaStats.slice(0, 5).map(area => {
-                    const width = (area.count / total) * 100;
-                    return `<div><div class="flex justify-between text-[10px] mb-1 font-bold text-slate-600"><span class="truncate pr-2">${escapeHtml(area.name)}</span><span>${area.count}</span></div><div class="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden"><div class="bg-purple-500 h-full rounded-full" style="width: ${width}%"></div></div></div>`;
-                }).join('')}</div>
-            </div>
-        </div>
-        `;
-    },
-    renderStoryCard(s) {
-        const isLate = s.calc.finalEnd instanceof Date && new Date() > s.calc.finalEnd;
-        let statusColor = isLate ? "status-delayed" : "status-active";
-        return `
-        <div onclick="ui.openStoryModal('${s.id}')" class="group p-3 mb-2 bg-slate-50 border border-slate-100 rounded-xl hover:border-google-blue hover:bg-white transition-all cursor-pointer">
-            <div class="flex justify-between items-start mb-2">
-                <span class="status-badge ${statusColor}">${escapeHtml(s.state)}</span>
-                <span class="text-[9px] text-slate-400 font-mono">#${s.id}</span>
-            </div>
-            <h5 class="text-xs font-bold text-slate-800 group-hover:text-google-blue transition-colors line-clamp-1">${escapeHtml(s.title)}</h5>
-            <div class="flex items-center gap-4 mt-2">
-                <div class="flex items-center gap-1"><span class="text-[9px] text-slate-400 font-bold uppercase tracking-tighter">Dev:</span><span class="text-[10px] font-medium text-slate-600">${escapeHtml(s.assignedTo)}</span></div>
-                <div class="flex items-center gap-1"><span class="text-[9px] text-slate-400 font-bold uppercase tracking-tighter">Testing:</span><span class="text-[10px] font-medium text-slate-600">${escapeHtml(s.tester)}</span></div>
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
+            <div class="text-xs font-black uppercase tracking-wider text-slate-400 mb-4">Chronological Activity Feed (${sorted.length})</div>
+            <div class="relative border-l-2 border-slate-200 ml-3 space-y-4">
+                ${sorted.map(entry => {
+                    const s = entry.story;
+                    const dotColor = entry.isDelayed ? 'bg-red-500' : (entry.movedForward ? 'bg-emerald-500' : 'bg-google-blue');
+                    const timeStr = this.formatDailyTimestamp(entry.latestTs, multiDay);
+                    const relStr = this.formatDailyRelativeTime(entry.latestTs);
+                    return `
+                    <div class="relative pl-6">
+                        <span class="absolute -left-[7px] top-3 w-3 h-3 rounded-full ${dotColor} ring-4 ring-white"></span>
+                        <div class="flex flex-wrap items-center gap-2 mb-1">
+                            <span class="text-[11px] font-mono font-bold text-slate-600">${escapeHtml(timeStr || '—')}</span>
+                            ${relStr ? `<span class="text-[10px] text-slate-400">(${relStr})</span>` : ''}
+                            <span class="text-[10px] font-semibold text-slate-400">• ${escapeHtml(s.branch || 'N/A')} / ${escapeHtml(s.area || 'General')}</span>
+                        </div>
+                        ${this.renderStoryCard(entry, { multiDay, compactMeta: true })}
+                    </div>`;
+                }).join('')}
             </div>
         </div>`;
     },
-    exportDailyActivityToExcel() {
-        const todayStr = new Date().toISOString().split('T')[0];
-        const activities = [];
-        const nonBacklog = currentData.filter(s => !isBacklogStory(s) && isRegularStory(s));
-        nonBacklog.forEach(story => {
-            let hasActivityToday = false;
-            const storyDate = story.changedDate ? new Date(story.changedDate).toISOString().split('T')[0] : null;
-            if (storyDate === todayStr) hasActivityToday = true;
-            if (story.tasks && story.tasks.length > 0) {
-                const taskChangedToday = story.tasks.some(task => {
-                    if (!task['Changed Date']) return false;
-                    const taskDate = new Date(task['Changed Date']).toISOString().split('T')[0];
-                    return taskDate === todayStr;
-                });
-                if (taskChangedToday) hasActivityToday = true;
+    renderDailyStandupView(entries, multiDay) {
+        const personMap = new Map();
+        const ensurePerson = (name, role) => {
+            const key = name || 'Unassigned';
+            if (!personMap.has(key)) {
+                personMap.set(key, { name: key, roles: new Set(), entries: [], seenIds: new Set(), delayed: 0, moved: 0, tasks: 0 });
             }
-            if (hasActivityToday) activities.push({
-                id: story.id,
-                title: story.title,
-                branch: story.branch || "N/A",
-                area: story.area || "General",
-                customer: story.customer || "General",
-                state: story.state,
-                assignedTo: story.assignedTo
-            });
+            const p = personMap.get(key);
+            if (role) p.roles.add(role);
+            return p;
+        };
+
+        entries.forEach(entry => {
+            const s = entry.story;
+            const devName = s.assignedTo || 'Unassigned';
+            const dev = ensurePerson(devName, 'Dev');
+            if (!dev.seenIds.has(s.id)) {
+                dev.seenIds.add(s.id);
+                dev.entries.push(entry);
+                if (entry.isDelayed) dev.delayed++;
+                if (entry.movedForward) dev.moved++;
+                dev.tasks += entry.devTasksCount;
+            }
+            if (s.tester && s.tester !== 'Unassigned' && s.tester !== devName) {
+                const tester = ensurePerson(s.tester, 'QA');
+                if (!tester.seenIds.has(s.id)) {
+                    tester.seenIds.add(s.id);
+                    tester.entries.push(entry);
+                    if (entry.isDelayed) tester.delayed++;
+                    if (entry.movedForward) tester.moved++;
+                    tester.tasks += entry.testTasksCount;
+                }
+            }
         });
-        if (activities.length === 0) return ui.showToast("لا توجد أنشطة مسجلة بتاريخ اليوم لتصديرها", "error");
-        const grouped = activities.reduce((acc, item) => {
-            if (!acc[item.branch]) acc[item.branch] = {};
-            if (!acc[item.branch][item.area]) acc[item.branch][item.area] = {};
-            if (!acc[item.branch][item.area][item.customer]) acc[item.branch][item.area][item.customer] = [];
-            acc[item.branch][item.area][item.customer].push(item);
+
+        const people = [...personMap.values()].sort((a, b) => b.entries.length - a.entries.length);
+        return `
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            ${people.map(p => {
+                const initials = p.name.split(/\s+/).slice(0, 2).map(w => w[0] || '').join('').toUpperCase() || '?';
+                const roleLabel = [...p.roles].join(' / ');
+                return `
+                <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
+                    <div class="p-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-3">
+                        <div class="flex items-center gap-3 min-w-0">
+                            <div class="w-9 h-9 rounded-full bg-google-blue text-white flex items-center justify-center font-black text-xs shrink-0">${escapeHtml(initials)}</div>
+                            <div class="min-w-0">
+                                <div class="font-bold text-slate-800 text-sm truncate">${escapeHtml(p.name)}</div>
+                                <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">${escapeHtml(roleLabel)}</div>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-1.5 shrink-0">
+                            <span class="px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 text-[10px] font-bold">${p.entries.length} Stories</span>
+                            ${p.moved > 0 ? `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[10px] font-bold">✅ ${p.moved}</span>` : ''}
+                            ${p.delayed > 0 ? `<span class="px-2 py-0.5 rounded-full bg-red-100 text-red-700 text-[10px] font-bold">⚠️ ${p.delayed}</span>` : ''}
+                        </div>
+                    </div>
+                    <div class="p-3 space-y-2">
+                        ${p.entries.map(entry => this.renderStoryCard(entry, { multiDay, compactMeta: true })).join('')}
+                    </div>
+                </div>`;
+            }).join('')}
+        </div>`;
+    },
+    renderStoryCard(item, options = {}) {
+        // Backward compatibility: supports either an activity entry or a raw story
+        const isEntry = item && item.story && Array.isArray(item.events);
+        const s = isEntry ? item.story : item;
+        const events = isEntry ? item.events : [];
+        const tasksUpdated = isEntry ? item.tasksUpdated : [];
+        const prsTouched = isEntry ? item.prsTouched : [];
+        const activePrCount = isEntry ? item.activePrCount : (Array.isArray(s.pullRequests) ? s.pullRequests.filter(pr => pr && pr.status === 'active').length : 0);
+        const isLate = isEntry ? item.isDelayed : (s.calc && s.calc.finalEnd instanceof Date && new Date() > s.calc.finalEnd && !['Tested', 'Closed'].includes(s.state));
+        const statusColor = isLate ? 'status-delayed' : 'status-active';
+        const timeStr = isEntry ? this.formatDailyTimestamp(item.latestTs, options.multiDay) : '';
+        const hasExpandableDetails = tasksUpdated.length > 0 || prsTouched.length > 0;
+        const isExpanded = !!this.getDailyActivityState().expandedStories[String(s.id)];
+
+        return `
+        <div class="group bg-slate-50 border ${isLate ? 'border-red-200 hover:border-red-400' : 'border-slate-200 hover:border-google-blue'} rounded-xl hover:bg-white transition-all overflow-hidden">
+            <div onclick="ui.openStoryModal('${s.id}')" class="p-3 cursor-pointer">
+                <div class="flex flex-wrap justify-between items-center gap-2 mb-1.5">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                        <span class="status-badge ${statusColor}">${escapeHtml(s.state)}</span>
+                        ${isLate ? `<span class="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-red-100 text-red-700 border border-red-200">LATE</span>` : ''}
+                        ${events.map(ev => `<span class="text-[9px] font-bold px-1.5 py-0.5 rounded-full border ${ev.badgeClass}">${ev.icon} ${escapeHtml(ev.label)}</span>`).join('')}
+                    </div>
+                    <div class="flex items-center gap-2">
+                        ${!options.compactMeta && timeStr ? `<span class="text-[9px] text-slate-400 font-semibold">${escapeHtml(timeStr)}</span>` : ''}
+                        <span class="text-[10px] text-slate-400 font-mono font-bold">#${s.id}</span>
+                    </div>
+                </div>
+                <h5 class="text-xs font-bold text-slate-800 group-hover:text-google-blue transition-colors line-clamp-2">${escapeHtml(s.title)}</h5>
+                <div class="flex flex-wrap items-center justify-between gap-2 mt-2 pt-2 border-t border-slate-100">
+                    <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px]">
+                        <span class="text-slate-500"><strong class="text-slate-400 uppercase tracking-tight">Dev:</strong> ${escapeHtml(s.assignedTo)}</span>
+                        <span class="text-slate-500"><strong class="text-slate-400 uppercase tracking-tight">QA:</strong> ${escapeHtml(s.tester)}</span>
+                        ${activePrCount > 0 && prsTouched.length === 0 ? `<span class="text-fuchsia-600 font-bold">🔀 ${activePrCount} open PR</span>` : ''}
+                    </div>
+                    ${hasExpandableDetails ? `
+                        <button onclick="ui.toggleDailyStoryExpand('${s.id}', event)" class="text-[10px] font-bold text-google-blue hover:underline">
+                            ${isExpanded ? 'Hide details ▲' : `Details (${tasksUpdated.length} tasks${prsTouched.length ? `, ${prsTouched.length} PRs` : ''}) ▼`}
+                        </button>` : ''}
+                </div>
+            </div>
+            ${hasExpandableDetails && isExpanded ? `
+                <div class="bg-white border-t border-slate-100 px-3 py-2.5 space-y-2 text-[11px]">
+                    ${tasksUpdated.length > 0 ? `
+                        <div>
+                            <div class="text-[9px] font-black uppercase tracking-wider text-slate-400 mb-1">Tasks Updated in Period</div>
+                            <div class="space-y-1">
+                                ${tasksUpdated.map(t => `
+                                    <div class="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-slate-50 border border-slate-100">
+                                        <div class="truncate">
+                                            <span class="font-mono text-[9px] text-slate-400 mr-1">#${escapeHtml(String(t['ID'] || ''))}</span>
+                                            <span class="font-medium text-slate-700">${escapeHtml(t['Title'] || '')}</span>
+                                        </div>
+                                        <div class="flex items-center gap-1.5 shrink-0">
+                                            ${t['Activity'] ? `<span class="text-[9px] px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 font-bold">${escapeHtml(t['Activity'])}</span>` : ''}
+                                            <span class="text-[9px] px-1.5 py-0.5 rounded bg-slate-200/70 text-slate-700 font-bold">${escapeHtml(t['State'] || '')}</span>
+                                        </div>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        </div>` : ''}
+                    ${prsTouched.length > 0 ? `
+                        <div>
+                            <div class="text-[9px] font-black uppercase tracking-wider text-slate-400 mb-1">Pull Requests in Period</div>
+                            <div class="space-y-1">
+                                ${prsTouched.map(pr => `
+                                    <div class="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-fuchsia-50/60 border border-fuchsia-100">
+                                        <span class="truncate font-medium text-slate-700">${pr.url ? `<a href="${escapeHtml(pr.url)}" target="_blank" rel="noopener noreferrer" class="hover:text-fuchsia-700 underline">${escapeHtml(pr.title || `PR #${pr.id}`)}</a>` : escapeHtml(pr.title || `PR #${pr.id}`)}</span>
+                                        <span class="text-[9px] px-1.5 py-0.5 rounded font-bold uppercase ${pr.status === 'completed' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'}">${escapeHtml(pr.status || 'active')}</span>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        </div>` : ''}
+                </div>` : ''}
+        </div>`;
+    },
+    async copyDailyActivitySummary() {
+        const range = this._lastDailyRange || this.getDailyActivityRange();
+        const entries = this._lastDailyFiltered || this.getDailyActivityEntries(range.fromKey, range.toKey);
+        if (entries.length === 0) {
+            return ui.showToast('لا توجد أنشطة لنسخها في الفترة المحددة', 'error');
+        }
+        const moved = entries.filter(e => e.movedForward);
+        const delayed = entries.filter(e => e.isDelayed);
+        const totalTasks = entries.reduce((sum, e) => sum + e.tasksUpdated.length, 0);
+        const totalPRs = entries.reduce((sum, e) => sum + e.prsTouched.length, 0);
+
+        const lines = [];
+        lines.push(`📊 Daily Activity Summary — ${range.label}`);
+        lines.push(`• Active Stories: ${entries.length} | Moved Forward: ${moved.length} | Delayed Touched: ${delayed.length} | Tasks: ${totalTasks} | PRs: ${totalPRs}`);
+        lines.push('');
+
+        if (moved.length > 0) {
+            lines.push(`✅ Moved to Resolved / Tested (${moved.length}):`);
+            moved.slice(0, 15).forEach(e => lines.push(`  - #${e.story.id} [${e.story.state}] ${e.story.title} (${e.story.assignedTo})`));
+            lines.push('');
+        }
+        if (delayed.length > 0) {
+            lines.push(`⚠️ Delayed Stories Touched (${delayed.length}):`);
+            delayed.slice(0, 15).forEach(e => lines.push(`  - #${e.story.id} [${e.story.state}] ${e.story.title} (Dev: ${e.story.assignedTo}, QA: ${e.story.tester})`));
+            lines.push('');
+        }
+        const areaMap = {};
+        entries.forEach(e => {
+            const a = e.story.area || 'General';
+            areaMap[a] = (areaMap[a] || 0) + 1;
+        });
+        lines.push('📂 By Area: ' + Object.entries(areaMap).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} (${v})`).join(', '));
+
+        const text = lines.join('\n');
+        try {
+            await navigator.clipboard.writeText(text);
+            ui.showToast('تم نسخ ملخص النشاط اليومي بنجاح 📋', 'success');
+        } catch (err) {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            document.body.removeChild(ta);
+            ui.showToast('تم نسخ ملخص النشاط اليومي بنجاح 📋', 'success');
+        }
+    },
+    exportDailyActivityToExcel() {
+        const range = this.getDailyActivityRange();
+        const entries = this.filterDailyActivityEntries(this.getDailyActivityEntries(range.fromKey, range.toKey));
+        if (entries.length === 0) return ui.showToast('لا توجد أنشطة مسجلة في الفترة المحددة لتصديرها', 'error');
+
+        const csvEscape = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+        const grouped = entries.reduce((acc, entry) => {
+            const s = entry.story;
+            const branch = s.branch || 'N/A';
+            const area = s.area || 'General';
+            const customer = s.customer || 'General';
+            if (!acc[branch]) acc[branch] = {};
+            if (!acc[branch][area]) acc[branch][area] = {};
+            if (!acc[branch][area][customer]) acc[branch][area][customer] = [];
+            acc[branch][area][customer].push(entry);
             return acc;
         }, {});
-        let csvContent = "\uFEFF";
-        csvContent += "Level,Identifier,Details/Title,Owner,Status\n";
+
+        let csvContent = '\uFEFF';
+        csvContent += 'Level,Identifier,Details/Title,Owner (Dev),Tester (QA),Status,Events,Latest Activity,Dev Tasks Updated,Test Tasks Updated,PRs Touched,Delayed\n';
         for (const branch in grouped) {
             let branchCount = 0;
             Object.values(grouped[branch]).forEach(area => Object.values(area).forEach(cust => branchCount += cust.length));
-            csvContent += `BRANCH,${branch},Total Items: ${branchCount},,\n`;
+            csvContent += `BRANCH,${csvEscape(branch)},Total Items: ${branchCount},,,,,,,,,\n`;
             for (const area in grouped[branch]) {
                 let areaCount = 0;
                 Object.values(grouped[branch][area]).forEach(cust => areaCount += cust.length);
-                csvContent += `AREA,${area},Sub-total: ${areaCount},,\n`;
+                csvContent += `AREA,${csvEscape(area)},Sub-total: ${areaCount},,,,,,,,,\n`;
                 for (const customer in grouped[branch][area]) {
-                    const customerStories = grouped[branch][area][customer];
-                    csvContent += `CUSTOMER,${customer},Items: ${customerStories.length},,\n`;
-                    customerStories.forEach(s => {
-                        csvContent += `STORY,#${s.id},"${s.title.replace(/"/g, '""')}",${s.assignedTo},${s.state}\n`;
+                    const list = grouped[branch][area][customer];
+                    csvContent += `CUSTOMER,${csvEscape(customer)},Items: ${list.length},,,,,,,,,\n`;
+                    list.forEach(entry => {
+                        const s = entry.story;
+                        const evLabel = entry.events.map(e => e.label).join(' | ');
+                        const latestTime = entry.latestTs ? new Date(entry.latestTs).toLocaleString('en-GB') : '';
+                        csvContent += [
+                            'STORY',
+                            `#${s.id}`,
+                            csvEscape(s.title),
+                            csvEscape(s.assignedTo),
+                            csvEscape(s.tester),
+                            csvEscape(s.state),
+                            csvEscape(evLabel),
+                            csvEscape(latestTime),
+                            entry.devTasksCount,
+                            entry.testTasksCount,
+                            entry.prsTouched.length,
+                            entry.isDelayed ? 'YES' : 'NO'
+                        ].join(',') + '\n';
                     });
                 }
             }
-            csvContent += ",,,,\n";
+            csvContent += ',,,,,,,,,,,\n';
         }
         const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-        const link = document.createElement("a");
+        const link = document.createElement('a');
         const url = URL.createObjectURL(blob);
-        link.setAttribute("href", url);
-        link.setAttribute("download", `Daily_Report_${todayStr}.csv`);
+        const fileTag = range.fromKey === range.toKey ? range.fromKey : `${range.fromKey}_to_${range.toKey}`;
+        link.setAttribute('href', url);
+        link.setAttribute('download', `Daily_Report_${fileTag}.csv`);
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
