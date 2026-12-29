@@ -5374,7 +5374,7 @@ showCustomerModal(encodedCustomer) {
                 preset: 'today',
                 dateFrom: todayKey,
                 dateTo: todayKey,
-                view: 'grouped', // 'grouped' | 'timeline' | 'standup'
+                view: 'timeline', // 'timeline' | 'standup' | 'grouped'
                 search: '',
                 status: 'all',
                 branch: 'all',
@@ -5382,6 +5382,7 @@ showCustomerModal(encodedCustomer) {
                 customer: 'all',
                 owner: 'all',
                 eventType: 'all',
+                nature: 'all', // 'all' | 'state' | 'task_dev' | 'task_test' | 'bug' | 'pr' | 'story'
                 onlyDelayed: false,
                 showAllBranches: false,
                 showAllAreas: false,
@@ -5498,7 +5499,7 @@ showCustomerModal(encodedCustomer) {
         const st = this.getDailyActivityState();
         if (key === 'onlyDelayed') {
             st.onlyDelayed = value !== undefined ? Boolean(value) : !st.onlyDelayed;
-        } else if (key === 'status' || key === 'branch' || key === 'area' || key === 'customer' || key === 'owner' || key === 'eventType') {
+        } else if (key === 'status' || key === 'branch' || key === 'area' || key === 'customer' || key === 'owner' || key === 'eventType' || key === 'nature') {
             st[key] = (st[key] === value && key !== 'eventType' && key !== 'owner' && key !== 'customer') ? 'all' : value;
         } else {
             st[key] = value;
@@ -5514,6 +5515,7 @@ showCustomerModal(encodedCustomer) {
         st.customer = 'all';
         st.owner = 'all';
         st.eventType = 'all';
+        st.nature = 'all';
         st.onlyDelayed = false;
         this.renderDailyActivity();
     },
@@ -5562,8 +5564,20 @@ showCustomerModal(encodedCustomer) {
         const days = Math.floor(hours / 24);
         return `${days}d ago`;
     },
+    getDailyNatureMeta(nature) {
+        const map = {
+            state:     { label: 'State Change', icon: '🔄', chipClass: 'bg-violet-100 text-violet-800 border-violet-200', barClass: 'bg-violet-500' },
+            task_dev:  { label: 'Dev Work',     icon: '💻', chipClass: 'bg-blue-100 text-blue-800 border-blue-200',       barClass: 'bg-blue-500' },
+            task_test: { label: 'QA / Testing', icon: '🧪', chipClass: 'bg-teal-100 text-teal-800 border-teal-200',       barClass: 'bg-teal-500' },
+            bug:       { label: 'Bug Action',   icon: '🐞', chipClass: 'bg-rose-100 text-rose-800 border-rose-200',       barClass: 'bg-rose-500' },
+            pr:        { label: 'Code / PR',    icon: '🔀', chipClass: 'bg-fuchsia-100 text-fuchsia-800 border-fuchsia-200', barClass: 'bg-fuchsia-500' },
+            story:     { label: 'Story Update', icon: '📝', chipClass: 'bg-slate-100 text-slate-700 border-slate-200',    barClass: 'bg-slate-500' }
+        };
+        return map[nature] || map.story;
+    },
     analyzeStoryActivityInRange(story, fromKey, toKey) {
         const events = [];
+        const actions = []; // Granular list: { nature, type, label, summary, actor, target, icon, badgeClass, ts, verified }
         let latestTs = 0;
         const considerTs = (val) => {
             if (!val) return 0;
@@ -5572,46 +5586,109 @@ showCustomerModal(encodedCustomer) {
             if (!isNaN(t) && t > latestTs) latestTs = t;
             return isNaN(t) ? 0 : t;
         };
+        const cleanActor = (name) => {
+            const n = String(name || '').trim();
+            return (!n || n === 'Unknown') ? '' : n;
+        };
+        const pushAction = (a) => {
+            actions.push({
+                nature: a.nature || 'story',
+                type: a.type || 'updated',
+                label: a.label || 'Updated',
+                summary: a.summary || a.label || 'Updated',
+                actor: cleanActor(a.actor),
+                target: a.target || `#${story.id}`,
+                icon: a.icon || '📝',
+                badgeClass: a.badgeClass || 'bg-slate-100 text-slate-600 border-slate-200',
+                ts: a.ts || 0,
+                verified: a.verified !== false,
+                url: a.url || null
+            });
+        };
 
         const createdKey = this.getLocalDateKey(story.createdDate);
         if (this.isDateKeyInRange(createdKey, fromKey, toKey)) {
+            const ts = considerTs(story.createdDate);
             events.push({
                 type: 'created',
                 label: 'Created',
                 icon: '🆕',
                 badgeClass: 'bg-sky-100 text-sky-700 border-sky-200',
-                ts: considerTs(story.createdDate)
+                ts
+            });
+            pushAction({
+                nature: 'story',
+                type: 'created',
+                label: 'Created Story',
+                summary: `Created ${story.type || 'User Story'} #${story.id}`,
+                actor: story.assignedTo !== 'Unassigned' ? story.assignedTo : '',
+                target: `Story #${story.id}`,
+                icon: '🆕',
+                badgeClass: 'bg-sky-100 text-sky-700 border-sky-200',
+                ts,
+                verified: true
             });
         }
 
         const activatedKey = this.getLocalDateKey(story.activatedDate);
         if (this.isDateKeyInRange(activatedKey, fromKey, toKey)) {
+            const ts = considerTs(story.activatedDate);
             events.push({
                 type: 'activated',
                 label: 'Activated',
                 icon: '🚀',
                 badgeClass: 'bg-indigo-100 text-indigo-700 border-indigo-200',
-                ts: considerTs(story.activatedDate)
+                ts
+            });
+            pushAction({
+                nature: 'state',
+                type: 'activated',
+                label: 'Activated',
+                summary: `Started work (Story activated)`,
+                actor: story.assignedTo !== 'Unassigned' ? story.assignedTo : '',
+                target: `Story #${story.id}`,
+                icon: '🚀',
+                badgeClass: 'bg-indigo-100 text-indigo-700 border-indigo-200',
+                ts,
+                verified: true
             });
         }
 
-        // State transitions from Azure workItemHistory (if loaded)
+        // State transitions from Azure workItemHistory (exact actor + transition!)
         const rawHistory = (typeof db !== 'undefined' && db.workItemHistory && db.workItemHistory[story.id]) || [];
         const historyInRange = rawHistory.filter(h => this.isDateKeyInRange(this.getLocalDateKey(h.changedDate), fromKey, toKey));
         let hasResolvedEvent = false;
         let hasTestedEvent = false;
+        let hasActivatedHistory = false;
         historyInRange.forEach(h => {
+            const oldSt = String(h.oldState || 'New').trim();
             const newSt = String(h.newState || '').trim();
             const lower = newSt.toLowerCase();
             const ts = considerTs(h.changedDate);
-            if (lower === 'active' && !events.some(e => e.type === 'activated')) {
-                events.push({
+            const actor = cleanActor(h.changedBy) || (story.assignedTo !== 'Unassigned' ? story.assignedTo : '');
+            if (lower === 'active') {
+                hasActivatedHistory = true;
+                if (!events.some(e => e.type === 'activated')) {
+                    events.push({
+                        type: 'activated',
+                        label: `→ Active`,
+                        icon: '🚀',
+                        badgeClass: 'bg-indigo-100 text-indigo-700 border-indigo-200',
+                        detail: `${oldSt} → ${newSt}`,
+                        ts
+                    });
+                }
+                pushAction({
+                    nature: 'state',
                     type: 'activated',
-                    label: `→ Active`,
+                    label: `${oldSt} → Active`,
+                    summary: `Moved state: ${oldSt} → ${newSt}`,
+                    actor,
+                    target: `Story #${story.id}`,
                     icon: '🚀',
                     badgeClass: 'bg-indigo-100 text-indigo-700 border-indigo-200',
-                    detail: `${h.oldState || 'New'} → ${newSt}`,
-                    ts
+                    ts,
+                    verified: true
                 });
             } else if (lower === 'resolved') {
                 hasResolvedEvent = true;
@@ -5620,8 +5697,20 @@ showCustomerModal(encodedCustomer) {
                     label: 'Resolved',
                     icon: '✅',
                     badgeClass: 'bg-emerald-100 text-emerald-700 border-emerald-200',
-                    detail: `${h.oldState || ''} → ${newSt}`,
+                    detail: `${oldSt} → ${newSt}`,
                     ts
+                });
+                pushAction({
+                    nature: 'state',
+                    type: 'resolved',
+                    label: `${oldSt} → Resolved`,
+                    summary: `Moved state: ${oldSt} → ${newSt}`,
+                    actor,
+                    target: `Story #${story.id}`,
+                    icon: '✅',
+                    badgeClass: 'bg-emerald-100 text-emerald-700 border-emerald-200',
+                    ts,
+                    verified: true
                 });
             } else if (lower === 'tested' || lower === 'closed') {
                 hasTestedEvent = true;
@@ -5630,21 +5719,45 @@ showCustomerModal(encodedCustomer) {
                     label: newSt,
                     icon: '🧪',
                     badgeClass: 'bg-teal-100 text-teal-700 border-teal-200',
-                    detail: `${h.oldState || ''} → ${newSt}`,
+                    detail: `${oldSt} → ${newSt}`,
                     ts
+                });
+                pushAction({
+                    nature: 'state',
+                    type: 'tested',
+                    label: `${oldSt} → ${newSt}`,
+                    summary: `Moved state: ${oldSt} → ${newSt}`,
+                    actor: cleanActor(h.changedBy) || (story.tester !== 'Unassigned' ? story.tester : ''),
+                    target: `Story #${story.id}`,
+                    icon: '🧪',
+                    badgeClass: 'bg-teal-100 text-teal-700 border-teal-200',
+                    ts,
+                    verified: true
                 });
             } else if (newSt) {
                 events.push({
                     type: 'state_change',
-                    label: `${h.oldState || '?'} → ${newSt}`,
+                    label: `${oldSt} → ${newSt}`,
                     icon: '🔄',
                     badgeClass: 'bg-violet-100 text-violet-700 border-violet-200',
                     ts
                 });
+                pushAction({
+                    nature: 'state',
+                    type: 'state_change',
+                    label: `${oldSt} → ${newSt}`,
+                    summary: `Moved state: ${oldSt} → ${newSt}`,
+                    actor,
+                    target: `Story #${story.id}`,
+                    icon: '🔄',
+                    badgeClass: 'bg-violet-100 text-violet-700 border-violet-200',
+                    ts,
+                    verified: true
+                });
             }
         });
 
-        // Fallback inference for Resolved/Tested if no history entry was loaded
+        // Fallback inference for Resolved/Tested if history wasn't loaded
         const storyChangedKey = this.getLocalDateKey(story.changedDate);
         const storyChangedInRange = this.isDateKeyInRange(storyChangedKey, fromKey, toKey);
         if (storyChangedInRange) {
@@ -5659,6 +5772,18 @@ showCustomerModal(encodedCustomer) {
                     badgeClass: 'bg-emerald-100 text-emerald-700 border-emerald-200',
                     ts
                 });
+                pushAction({
+                    nature: 'state',
+                    type: 'resolved',
+                    label: 'Resolved',
+                    summary: `Current state is Resolved (updated today)`,
+                    actor: story.assignedTo !== 'Unassigned' ? story.assignedTo : '',
+                    target: `Story #${story.id}`,
+                    icon: '✅',
+                    badgeClass: 'bg-emerald-100 text-emerald-700 border-emerald-200',
+                    ts,
+                    verified: false
+                });
             } else if ((stateLower === 'tested' || stateLower === 'closed') && !hasTestedEvent) {
                 hasTestedEvent = true;
                 events.push({
@@ -5668,10 +5793,22 @@ showCustomerModal(encodedCustomer) {
                     badgeClass: 'bg-teal-100 text-teal-700 border-teal-200',
                     ts
                 });
+                pushAction({
+                    nature: 'state',
+                    type: 'tested',
+                    label: story.state,
+                    summary: `Current state is ${story.state} (updated today)`,
+                    actor: story.tester !== 'Unassigned' ? story.tester : '',
+                    target: `Story #${story.id}`,
+                    icon: '🧪',
+                    badgeClass: 'bg-teal-100 text-teal-700 border-teal-200',
+                    ts,
+                    verified: false
+                });
             }
         }
 
-        // Tasks touched in range
+        // Tasks touched in range — identify exact action & nature (Dev/DB vs QA/Testing)
         const tasksUpdated = [];
         let devTasksCount = 0;
         let testTasksCount = 0;
@@ -5682,21 +5819,62 @@ showCustomerModal(encodedCustomer) {
             const tResolvedKey = this.getLocalDateKey(task['Resolved Date'] || task['CustomResolvedDate']);
             const tTestedKey = this.getLocalDateKey(task['Tested Date']);
 
-            const inRange =
-                this.isDateKeyInRange(tChangedKey, fromKey, toKey) ||
-                this.isDateKeyInRange(tCreatedKey, fromKey, toKey) ||
-                this.isDateKeyInRange(tActivatedKey, fromKey, toKey) ||
-                this.isDateKeyInRange(tResolvedKey, fromKey, toKey) ||
-                this.isDateKeyInRange(tTestedKey, fromKey, toKey);
+            const cIn = this.isDateKeyInRange(tCreatedKey, fromKey, toKey);
+            const aIn = this.isDateKeyInRange(tActivatedKey, fromKey, toKey);
+            const rIn = this.isDateKeyInRange(tResolvedKey, fromKey, toKey);
+            const teIn = this.isDateKeyInRange(tTestedKey, fromKey, toKey);
+            const chIn = this.isDateKeyInRange(tChangedKey, fromKey, toKey);
 
-            if (inRange) {
-                tasksUpdated.push(task);
-                const activity = String(task['Activity'] || '').toLowerCase();
-                if (activity === 'testing' || activity === 'preparation') testTasksCount++;
-                else devTasksCount++;
+            if (!(cIn || aIn || rIn || teIn || chIn)) return;
 
-                considerTs(task['Changed Date'] || task['Tested Date'] || task['Resolved Date'] || task['Activated Date'] || task['Created Date']);
+            tasksUpdated.push(task);
+            const activity = String(task['Activity'] || '').trim();
+            const actLower = activity.toLowerCase();
+            const isTestTask = actLower === 'testing' || actLower === 'preparation';
+            const nature = isTestTask ? 'task_test' : 'task_dev';
+            if (isTestTask) testTasksCount++;
+            else devTasksCount++;
+
+            const tState = String(task['State'] || '').trim();
+            const tTitle = String(task['Title'] || 'Task').trim();
+            const tActor = cleanActor(task['Assigned To']) || (isTestTask ? (story.tester !== 'Unassigned' ? story.tester : '') : (story.assignedTo !== 'Unassigned' ? story.assignedTo : ''));
+            const tTs = considerTs(task['Changed Date'] || task['Tested Date'] || task['Resolved Date'] || task['CustomResolvedDate'] || task['Activated Date'] || task['Created Date']);
+
+            // Determine the most meaningful verb for the action taken on this task
+            let verb = 'Updated';
+            let icon = isTestTask ? '🧪' : '🔧';
+            let badgeClass = isTestTask ? 'bg-teal-100 text-teal-800 border-teal-200' : 'bg-blue-100 text-blue-800 border-blue-200';
+            if (teIn) {
+                verb = 'Tested';
+                icon = '🧪';
+                badgeClass = 'bg-teal-100 text-teal-800 border-teal-200';
+            } else if (rIn || tState.toLowerCase() === 'closed' || tState.toLowerCase() === 'resolved') {
+                verb = tState.toLowerCase() === 'closed' ? 'Completed' : 'Resolved';
+                icon = '✅';
+                badgeClass = 'bg-emerald-100 text-emerald-800 border-emerald-200';
+            } else if (aIn) {
+                verb = 'Started';
+                icon = '🚀';
+                badgeClass = 'bg-indigo-100 text-indigo-800 border-indigo-200';
+            } else if (cIn) {
+                verb = 'Created';
+                icon = '🆕';
+                badgeClass = 'bg-sky-100 text-sky-800 border-sky-200';
             }
+
+            const actLabel = activity ? `${activity} Task` : 'Task';
+            pushAction({
+                nature,
+                type: 'task',
+                label: `${verb} ${actLabel}`,
+                summary: `${verb} ${actLabel}: ${tTitle}${tState ? ` [${tState}]` : ''}`,
+                actor: tActor,
+                target: `Task #${task['ID'] || ''}`,
+                icon,
+                badgeClass,
+                ts: tTs,
+                verified: true
+            });
         });
 
         if (tasksUpdated.length > 0) {
@@ -5709,18 +5887,105 @@ showCustomerModal(encodedCustomer) {
             });
         }
 
-        // Pull Requests touched in range
+        // Bugs touched in range
+        const bugsUpdated = [];
+        (story.bugs || []).forEach(bug => {
+            const bChangedKey = this.getLocalDateKey(bug['Changed Date']);
+            const bCreatedKey = this.getLocalDateKey(bug['Created Date']);
+            const bActivatedKey = this.getLocalDateKey(bug['Activated Date']);
+            const bResolvedKey = this.getLocalDateKey(bug['Resolved Date'] || bug['CustomResolvedDate']);
+            const bTestedKey = this.getLocalDateKey(bug['Tested Date']);
+
+            const cIn = this.isDateKeyInRange(bCreatedKey, fromKey, toKey);
+            const aIn = this.isDateKeyInRange(bActivatedKey, fromKey, toKey);
+            const rIn = this.isDateKeyInRange(bResolvedKey, fromKey, toKey);
+            const teIn = this.isDateKeyInRange(bTestedKey, fromKey, toKey);
+            const chIn = this.isDateKeyInRange(bChangedKey, fromKey, toKey);
+
+            if (!(cIn || aIn || rIn || teIn || chIn)) return;
+            bugsUpdated.push(bug);
+
+            const bState = String(bug['State'] || '').trim();
+            const bTitle = String(bug['Title'] || 'Bug').trim();
+            const bActor = cleanActor(bug['Assigned To']) || (story.assignedTo !== 'Unassigned' ? story.assignedTo : '');
+            const bTs = considerTs(bug['Changed Date'] || bug['Tested Date'] || bug['Resolved Date'] || bug['CustomResolvedDate'] || bug['Activated Date'] || bug['Created Date']);
+            let verb = 'Updated';
+            if (cIn) verb = 'Reported';
+            else if (teIn) verb = 'Verified';
+            else if (rIn || bState.toLowerCase() === 'resolved') verb = 'Fixed/Resolved';
+            else if (aIn) verb = 'Started Fixing';
+
+            pushAction({
+                nature: 'bug',
+                type: 'bug',
+                label: `${verb} Bug`,
+                summary: `${verb} Bug: ${bTitle}${bState ? ` [${bState}]` : ''}`,
+                actor: bActor,
+                target: `Bug #${bug['ID'] || ''}`,
+                icon: '🐞',
+                badgeClass: 'bg-rose-100 text-rose-800 border-rose-200',
+                ts: bTs,
+                verified: true
+            });
+        });
+
+        if (bugsUpdated.length > 0) {
+            events.push({
+                type: 'bug',
+                label: `${bugsUpdated.length} Bug${bugsUpdated.length > 1 ? 's' : ''}`,
+                icon: '🐞',
+                badgeClass: 'bg-rose-100 text-rose-800 border-rose-200',
+                ts: latestTs
+            });
+        }
+
+        // Pull Requests touched in range (opened vs completed/merged vs abandoned)
         const allPRs = Array.isArray(story.pullRequests) ? story.pullRequests : [];
         const activePrCount = allPRs.filter(pr => pr && pr.status === 'active').length;
         const prsTouched = allPRs.filter(pr => {
             if (!pr) return false;
             const cKey = this.getLocalDateKey(pr.creationDate);
             const clKey = this.getLocalDateKey(pr.closedDate);
-            if (this.isDateKeyInRange(cKey, fromKey, toKey) || this.isDateKeyInRange(clKey, fromKey, toKey)) {
-                considerTs(pr.closedDate || pr.creationDate);
-                return true;
+            const createdIn = this.isDateKeyInRange(cKey, fromKey, toKey);
+            const closedIn = this.isDateKeyInRange(clKey, fromKey, toKey);
+            if (!createdIn && !closedIn) return false;
+
+            const repo = pr.repository ? ` (${pr.repository})` : '';
+            const prTitle = pr.title || `PR #${pr.id}`;
+            if (closedIn) {
+                const isAbandoned = String(pr.status || '').toLowerCase() === 'abandoned';
+                const pTs = considerTs(pr.closedDate);
+                pushAction({
+                    nature: 'pr',
+                    type: 'pr',
+                    label: isAbandoned ? 'PR Abandoned' : 'PR Merged/Completed',
+                    summary: `${isAbandoned ? 'Abandoned' : 'Completed'} PR${repo}: ${prTitle}`,
+                    actor: cleanActor(pr.createdBy),
+                    target: `PR #${pr.id || ''}`,
+                    icon: isAbandoned ? '🚫' : '🔀',
+                    badgeClass: isAbandoned ? 'bg-slate-200 text-slate-700 border-slate-300' : 'bg-fuchsia-100 text-fuchsia-800 border-fuchsia-200',
+                    ts: pTs,
+                    verified: true,
+                    url: pr.url || null
+                });
             }
-            return false;
+            if (createdIn) {
+                const pTs = considerTs(pr.creationDate);
+                pushAction({
+                    nature: 'pr',
+                    type: 'pr',
+                    label: 'PR Opened',
+                    summary: `Opened PR${repo}: ${prTitle}`,
+                    actor: cleanActor(pr.createdBy),
+                    target: `PR #${pr.id || ''}`,
+                    icon: '🔀',
+                    badgeClass: 'bg-fuchsia-100 text-fuchsia-800 border-fuchsia-200',
+                    ts: pTs,
+                    verified: true,
+                    url: pr.url || null
+                });
+            }
+            return true;
         });
 
         if (prsTouched.length > 0) {
@@ -5733,18 +5998,41 @@ showCustomerModal(encodedCustomer) {
             });
         }
 
-        const hasActivity = storyChangedInRange || events.length > 0 || tasksUpdated.length > 0 || prsTouched.length > 0;
+        const hasActivity = storyChangedInRange || events.length > 0 || tasksUpdated.length > 0 || bugsUpdated.length > 0 || prsTouched.length > 0;
         if (!hasActivity) return null;
 
-        if (events.length === 0) {
+        // If the story itself was changed today without any more specific story-level event, record it explicitly
+        if (actions.length === 0 && storyChangedInRange) {
+            const ts = considerTs(story.changedDate);
             events.push({
                 type: 'updated',
-                label: 'Updated',
+                label: 'Story Updated',
                 icon: '📝',
                 badgeClass: 'bg-slate-100 text-slate-600 border-slate-200',
-                ts: considerTs(story.changedDate)
+                ts
             });
+            pushAction({
+                nature: 'story',
+                type: 'updated',
+                label: 'Story Updated',
+                summary: `Fields or metadata updated on Story #${story.id} [${story.state}]`,
+                actor: story.assignedTo !== 'Unassigned' ? story.assignedTo : '',
+                target: `Story #${story.id}`,
+                icon: '📝',
+                badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
+                ts,
+                verified: false
+            });
+        } else if (storyChangedInRange && !hasActivatedHistory && !hasResolvedEvent && !hasTestedEvent && !actions.some(a => a.nature === 'story')) {
+            // Story changed date is today alongside child task/PR updates
+            considerTs(story.changedDate);
         }
+
+        // Sort actions newest first
+        actions.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+
+        const natures = [...new Set(actions.map(a => a.nature))];
+        const actors = [...new Set(actions.map(a => a.actor).filter(Boolean))];
 
         const isDelayed = !!(
             story.calc &&
@@ -5760,8 +6048,12 @@ showCustomerModal(encodedCustomer) {
             story,
             latestTs,
             events,
+            actions,
+            natures,
+            actors,
             eventTypes: [...new Set(events.map(e => e.type))],
             tasksUpdated,
+            bugsUpdated,
             devTasksCount,
             testTasksCount,
             prsTouched,
@@ -5791,11 +6083,13 @@ showCustomerModal(encodedCustomer) {
             if (st.branch !== 'all' && (s.branch || 'N/A') !== st.branch) return false;
             if (st.area !== 'all' && (s.area || 'General') !== st.area) return false;
             if (st.customer !== 'all' && (s.customer || 'General') !== st.customer) return false;
-            if (st.owner !== 'all' && s.assignedTo !== st.owner && s.tester !== st.owner) return false;
+            if (st.owner !== 'all' && s.assignedTo !== st.owner && s.tester !== st.owner && !(entry.actors || []).includes(st.owner)) return false;
             if (st.eventType !== 'all' && !entry.eventTypes.includes(st.eventType)) return false;
+            if (st.nature !== 'all' && !(entry.natures || []).includes(st.nature)) return false;
             if (st.onlyDelayed && !entry.isDelayed) return false;
             if (q) {
-                const hay = `#${s.id} ${s.id} ${s.title || ''} ${s.assignedTo || ''} ${s.tester || ''} ${s.branch || ''} ${s.area || ''} ${s.customer || ''}`.toLowerCase();
+                const actionText = (entry.actions || []).map(a => `${a.summary} ${a.actor} ${a.target} ${a.label}`).join(' ');
+                const hay = `#${s.id} ${s.id} ${s.title || ''} ${s.assignedTo || ''} ${s.tester || ''} ${s.branch || ''} ${s.area || ''} ${s.customer || ''} ${actionText}`.toLowerCase();
                 if (!hay.includes(q)) return false;
             }
             return true;
@@ -5841,6 +6135,7 @@ showCustomerModal(encodedCustomer) {
             st.customer !== 'all',
             st.owner !== 'all',
             st.eventType !== 'all',
+            st.nature !== 'all',
             st.onlyDelayed,
             !!(st.search || '').trim()
         ].filter(Boolean).length;
@@ -5893,9 +6188,9 @@ showCustomerModal(encodedCustomer) {
             { id: 'last7', label: 'Last 7 Days' }
         ];
         const views = [
-            { id: 'grouped', icon: '🗂️', label: 'Grouped' },
-            { id: 'timeline', icon: '🕒', label: 'Timeline' },
-            { id: 'standup', icon: '👥', label: 'Standup' }
+            { id: 'timeline', icon: '⚡', label: 'Action Feed' },
+            { id: 'standup', icon: '👥', label: 'By Person' },
+            { id: 'grouped', icon: '🗂️', label: 'Grouped' }
         ];
 
         return `
@@ -6018,7 +6313,46 @@ showCustomerModal(encodedCustomer) {
         const visibleBranches = st.showAllBranches ? branchStats : branchStats.slice(0, 6);
         const visibleAreas = st.showAllAreas ? areaStats : areaStats.slice(0, 6);
 
+        const natureCounts = { state: 0, task_dev: 0, task_test: 0, bug: 0, pr: 0, story: 0 };
+        let totalActions = 0;
+        allEntries.forEach(e => {
+            (e.actions || []).forEach(a => {
+                totalActions++;
+                natureCounts[a.nature] = (natureCounts[a.nature] || 0) + 1;
+            });
+        });
+        const natureEntries = Object.entries(natureCounts).filter(([, c]) => c > 0).sort((a, b) => b[1] - a[1]);
+
         return `
+        <!-- Action Nature Breakdown (What kind of actions happened today) -->
+        ${natureEntries.length > 0 ? `
+        <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Action Nature Breakdown — ${totalActions} total actions (click to filter)</span>
+                ${st.nature !== 'all' ? `<button onclick="ui.setDailyActivityFilter('nature', 'all')" class="text-[10px] font-bold text-google-blue hover:underline">Reset nature</button>` : ''}
+            </div>
+            <div class="w-full h-2.5 rounded-full overflow-hidden flex bg-slate-100 mb-3">
+                ${natureEntries.map(([nature, count]) => {
+                    const meta = this.getDailyNatureMeta(nature);
+                    const pct = totalActions > 0 ? (count / totalActions) * 100 : 0;
+                    return `<div class="${meta.barClass} h-full transition-all" style="width:${pct}%" title="${escapeHtml(meta.label)}: ${count} (${Math.round(pct)}%)"></div>`;
+                }).join('')}
+            </div>
+            <div class="flex flex-wrap gap-2">
+                ${natureEntries.map(([nature, count]) => {
+                    const meta = this.getDailyNatureMeta(nature);
+                    const active = st.nature === nature;
+                    const pct = totalActions > 0 ? Math.round((count / totalActions) * 100) : 0;
+                    return `
+                    <button onclick="ui.setDailyActivityFilter('nature', '${nature}')" class="px-3 py-1.5 rounded-xl border text-xs font-bold transition-all flex items-center gap-1.5 ${active ? 'bg-slate-900 text-white border-slate-900 shadow-sm' : `${meta.chipClass} hover:opacity-90`}">
+                        <span>${meta.icon}</span>
+                        <span>${escapeHtml(meta.label)}</span>
+                        <span class="px-1.5 py-0.5 rounded-full text-[10px] font-black ${active ? 'bg-white/20 text-white' : 'bg-white/80 text-slate-700'}">${count} (${pct}%)</span>
+                    </button>`;
+                }).join('')}
+            </div>
+        </div>` : ''}
+
         <!-- KPI Cards -->
         <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
             <div class="bg-gradient-to-br from-blue-50 to-blue-100 p-4 rounded-2xl border border-blue-200 shadow-sm">
@@ -6137,8 +6471,17 @@ showCustomerModal(encodedCustomer) {
         </div>`;
     },
     renderDailyFilterBar(allEntries, filteredEntries, st, activeFilterCount) {
-        const owners = [...new Set(allEntries.flatMap(e => [e.story.assignedTo, e.story.tester]).filter(n => n && n !== 'Unassigned'))].sort();
+        const owners = [...new Set(allEntries.flatMap(e => [e.story.assignedTo, e.story.tester, ...(e.actors || [])]).filter(n => n && n !== 'Unassigned'))].sort();
         const customers = [...new Set(allEntries.map(e => e.story.customer || 'General'))].sort();
+        const natures = [
+            { id: 'all', label: 'All Action Natures' },
+            { id: 'state', label: '🔄 State Change' },
+            { id: 'task_dev', label: '💻 Dev Work' },
+            { id: 'task_test', label: '🧪 QA / Testing' },
+            { id: 'bug', label: '🐞 Bug Action' },
+            { id: 'pr', label: '🔀 Code / PR' },
+            { id: 'story', label: '📝 Story Update' }
+        ];
         const eventTypes = [
             { id: 'all', label: 'All Events' },
             { id: 'created', label: '🆕 Created' },
@@ -6147,6 +6490,7 @@ showCustomerModal(encodedCustomer) {
             { id: 'tested', label: '🧪 Tested / Closed' },
             { id: 'state_change', label: '🔄 State Changed' },
             { id: 'task', label: '🔧 Tasks Updated' },
+            { id: 'bug', label: '🐞 Bugs Touched' },
             { id: 'pr', label: '🔀 PR Activity' }
         ];
 
@@ -6158,10 +6502,13 @@ showCustomerModal(encodedCustomer) {
                     type="text"
                     value="${escapeHtml(st.search)}"
                     oninput="ui._dailySearchDebounced(this.value)"
-                    placeholder="Search #ID, title, owner, customer..."
+                    placeholder="Search #ID, title, action, person..."
                     class="w-full pl-3 pr-3 py-1.5 text-xs border border-slate-200 rounded-xl bg-slate-50 focus:bg-white focus:border-google-blue outline-none"
                 >
             </div>
+            <select onchange="ui.setDailyActivityFilter('nature', this.value)" class="form-input form-input-sm w-auto text-xs">
+                ${natures.map(n => `<option value="${n.id}" ${st.nature === n.id ? 'selected' : ''}>${n.label}</option>`).join('')}
+            </select>
             <select onchange="ui.setDailyActivityFilter('eventType', this.value)" class="form-input form-input-sm w-auto text-xs">
                 ${eventTypes.map(ev => `<option value="${ev.id}" ${st.eventType === ev.id ? 'selected' : ''}>${ev.label}</option>`).join('')}
             </select>
@@ -6292,7 +6639,7 @@ showCustomerModal(encodedCustomer) {
         const ensurePerson = (name, role) => {
             const key = name || 'Unassigned';
             if (!personMap.has(key)) {
-                personMap.set(key, { name: key, roles: new Set(), entries: [], seenIds: new Set(), delayed: 0, moved: 0, tasks: 0 });
+                personMap.set(key, { name: key, roles: new Set(), entries: [], seenIds: new Set(), actions: [], natureCounts: {}, delayed: 0, moved: 0 });
             }
             const p = personMap.get(key);
             if (role) p.roles.add(role);
@@ -6301,51 +6648,69 @@ showCustomerModal(encodedCustomer) {
 
         entries.forEach(entry => {
             const s = entry.story;
-            const devName = s.assignedTo || 'Unassigned';
-            const dev = ensurePerson(devName, 'Dev');
-            if (!dev.seenIds.has(s.id)) {
-                dev.seenIds.add(s.id);
-                dev.entries.push(entry);
-                if (entry.isDelayed) dev.delayed++;
-                if (entry.movedForward) dev.moved++;
-                dev.tasks += entry.devTasksCount;
-            }
-            if (s.tester && s.tester !== 'Unassigned' && s.tester !== devName) {
-                const tester = ensurePerson(s.tester, 'QA');
-                if (!tester.seenIds.has(s.id)) {
-                    tester.seenIds.add(s.id);
-                    tester.entries.push(entry);
-                    if (entry.isDelayed) tester.delayed++;
-                    if (entry.movedForward) tester.moved++;
-                    tester.tasks += entry.testTasksCount;
+            const entryActions = entry.actions || [];
+            const actorsFound = new Set();
+
+            entryActions.forEach(a => {
+                if (!a.actor) return;
+                actorsFound.add(a.actor);
+                const role = a.nature === 'task_test' ? 'QA' : (a.nature === 'pr' || a.nature === 'task_dev' ? 'Dev' : '');
+                const p = ensurePerson(a.actor, role);
+                p.actions.push(a);
+                p.natureCounts[a.nature] = (p.natureCounts[a.nature] || 0) + 1;
+                if (!p.seenIds.has(s.id)) {
+                    p.seenIds.add(s.id);
+                    p.entries.push(entry);
+                    if (entry.isDelayed) p.delayed++;
+                    if (entry.movedForward) p.moved++;
+                }
+            });
+
+            // Fallback when no action had an explicit actor
+            if (actorsFound.size === 0) {
+                const dev = ensurePerson(s.assignedTo || 'Unassigned', 'Dev');
+                if (!dev.seenIds.has(s.id)) {
+                    dev.seenIds.add(s.id);
+                    dev.entries.push(entry);
+                    if (entry.isDelayed) dev.delayed++;
+                    if (entry.movedForward) dev.moved++;
                 }
             }
         });
 
-        const people = [...personMap.values()].sort((a, b) => b.entries.length - a.entries.length);
+        const people = [...personMap.values()].sort((a, b) => (b.actions.length - a.actions.length) || (b.entries.length - a.entries.length));
         return `
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
             ${people.map(p => {
                 const initials = p.name.split(/\s+/).slice(0, 2).map(w => w[0] || '').join('').toUpperCase() || '?';
-                const roleLabel = [...p.roles].join(' / ');
+                const roleLabel = [...p.roles].join(' / ') || 'Team Member';
+                const natureTags = Object.entries(p.natureCounts)
+                    .sort((a, b) => b[1] - a[1])
+                    .map(([nat, cnt]) => {
+                        const meta = this.getDailyNatureMeta(nat);
+                        return `<span class="text-[9px] font-bold px-1.5 py-0.5 rounded-full border ${meta.chipClass}">${meta.icon} ${escapeHtml(meta.label)}: ${cnt}</span>`;
+                    }).join('');
                 return `
                 <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
-                    <div class="p-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-3">
-                        <div class="flex items-center gap-3 min-w-0">
-                            <div class="w-9 h-9 rounded-full bg-google-blue text-white flex items-center justify-center font-black text-xs shrink-0">${escapeHtml(initials)}</div>
-                            <div class="min-w-0">
-                                <div class="font-bold text-slate-800 text-sm truncate">${escapeHtml(p.name)}</div>
-                                <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">${escapeHtml(roleLabel)}</div>
+                    <div class="p-4 bg-slate-50 border-b border-slate-200 space-y-2">
+                        <div class="flex items-center justify-between gap-3">
+                            <div class="flex items-center gap-3 min-w-0">
+                                <div class="w-9 h-9 rounded-full bg-google-blue text-white flex items-center justify-center font-black text-xs shrink-0">${escapeHtml(initials)}</div>
+                                <div class="min-w-0">
+                                    <div class="font-bold text-slate-800 text-sm truncate">${escapeHtml(p.name)}</div>
+                                    <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">${escapeHtml(roleLabel)}</div>
+                                </div>
+                            </div>
+                            <div class="flex items-center gap-1.5 shrink-0">
+                                <span class="px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 text-[10px] font-bold">${p.actions.length || p.entries.length} Actions</span>
+                                ${p.moved > 0 ? `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[10px] font-bold">✅ ${p.moved}</span>` : ''}
+                                ${p.delayed > 0 ? `<span class="px-2 py-0.5 rounded-full bg-red-100 text-red-700 text-[10px] font-bold">⚠️ ${p.delayed}</span>` : ''}
                             </div>
                         </div>
-                        <div class="flex items-center gap-1.5 shrink-0">
-                            <span class="px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 text-[10px] font-bold">${p.entries.length} Stories</span>
-                            ${p.moved > 0 ? `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[10px] font-bold">✅ ${p.moved}</span>` : ''}
-                            ${p.delayed > 0 ? `<span class="px-2 py-0.5 rounded-full bg-red-100 text-red-700 text-[10px] font-bold">⚠️ ${p.delayed}</span>` : ''}
-                        </div>
+                        ${natureTags ? `<div class="flex flex-wrap gap-1">${natureTags}</div>` : ''}
                     </div>
                     <div class="p-3 space-y-2">
-                        ${p.entries.map(entry => this.renderStoryCard(entry, { multiDay, compactMeta: true })).join('')}
+                        ${p.entries.map(entry => this.renderStoryCard(entry, { multiDay, compactMeta: true, focusActor: p.name })).join('')}
                     </div>
                 </div>`;
             }).join('')}
@@ -6355,24 +6720,34 @@ showCustomerModal(encodedCustomer) {
         // Backward compatibility: supports either an activity entry or a raw story
         const isEntry = item && item.story && Array.isArray(item.events);
         const s = isEntry ? item.story : item;
-        const events = isEntry ? item.events : [];
-        const tasksUpdated = isEntry ? item.tasksUpdated : [];
-        const prsTouched = isEntry ? item.prsTouched : [];
+        const allActions = isEntry ? (item.actions || []) : [];
+        const focusActions = options.focusActor
+            ? allActions.filter(a => a.actor === options.focusActor)
+            : allActions;
+        const actionsToConsider = focusActions.length > 0 ? focusActions : allActions;
         const activePrCount = isEntry ? item.activePrCount : (Array.isArray(s.pullRequests) ? s.pullRequests.filter(pr => pr && pr.status === 'active').length : 0);
         const isLate = isEntry ? item.isDelayed : (s.calc && s.calc.finalEnd instanceof Date && new Date() > s.calc.finalEnd && !['Tested', 'Closed'].includes(s.state));
         const statusColor = isLate ? 'status-delayed' : 'status-active';
         const timeStr = isEntry ? this.formatDailyTimestamp(item.latestTs, options.multiDay) : '';
-        const hasExpandableDetails = tasksUpdated.length > 0 || prsTouched.length > 0;
         const isExpanded = !!this.getDailyActivityState().expandedStories[String(s.id)];
+        const previewLimit = 3;
+        const visibleActions = isExpanded ? actionsToConsider : actionsToConsider.slice(0, previewLimit);
+        const hiddenCount = Math.max(0, actionsToConsider.length - previewLimit);
+
+        // Unique nature chips for quick scanning of what kind of work happened
+        const naturePills = isEntry ? (item.natures || []).map(nat => {
+            const meta = this.getDailyNatureMeta(nat);
+            return `<span class="text-[9px] font-bold px-1.5 py-0.5 rounded-full border ${meta.chipClass}">${meta.icon} ${escapeHtml(meta.label)}</span>`;
+        }).join('') : '';
 
         return `
-        <div class="group bg-slate-50 border ${isLate ? 'border-red-200 hover:border-red-400' : 'border-slate-200 hover:border-google-blue'} rounded-xl hover:bg-white transition-all overflow-hidden">
+        <div class="group bg-white border ${isLate ? 'border-red-200 hover:border-red-400' : 'border-slate-200 hover:border-google-blue'} rounded-xl transition-all overflow-hidden shadow-sm">
             <div onclick="ui.openStoryModal('${s.id}')" class="p-3 cursor-pointer">
                 <div class="flex flex-wrap justify-between items-center gap-2 mb-1.5">
                     <div class="flex flex-wrap items-center gap-1.5">
                         <span class="status-badge ${statusColor}">${escapeHtml(s.state)}</span>
                         ${isLate ? `<span class="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-red-100 text-red-700 border border-red-200">LATE</span>` : ''}
-                        ${events.map(ev => `<span class="text-[9px] font-bold px-1.5 py-0.5 rounded-full border ${ev.badgeClass}">${ev.icon} ${escapeHtml(ev.label)}</span>`).join('')}
+                        ${naturePills}
                     </div>
                     <div class="flex items-center gap-2">
                         ${!options.compactMeta && timeStr ? `<span class="text-[9px] text-slate-400 font-semibold">${escapeHtml(timeStr)}</span>` : ''}
@@ -6380,51 +6755,43 @@ showCustomerModal(encodedCustomer) {
                     </div>
                 </div>
                 <h5 class="text-xs font-bold text-slate-800 group-hover:text-google-blue transition-colors line-clamp-2">${escapeHtml(s.title)}</h5>
+
+                <!-- Direct Action Log: WHO did WHAT and the NATURE of each action -->
+                ${visibleActions.length > 0 ? `
+                    <div class="mt-2.5 space-y-1.5">
+                        ${visibleActions.map(a => {
+                            const aTime = a.ts ? this.formatDailyTimestamp(a.ts, options.multiDay) : '';
+                            const summaryHtml = a.url
+                                ? `<a href="${escapeHtml(a.url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" class="hover:text-fuchsia-700 underline">${escapeHtml(a.summary)}</a>`
+                                : escapeHtml(a.summary);
+                            return `
+                            <div class="flex items-start gap-2 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-100 text-[11px]">
+                                <span class="shrink-0 mt-0.5">${a.icon}</span>
+                                <div class="min-w-0 flex-1">
+                                    <div class="text-slate-800 font-medium leading-snug break-words">${summaryHtml}</div>
+                                    <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[9px] text-slate-500 mt-0.5">
+                                        ${a.actor ? `<span class="font-bold text-slate-700">👤 ${escapeHtml(a.actor)}</span>` : ''}
+                                        <span class="font-mono text-slate-400">${escapeHtml(a.target)}</span>
+                                        ${aTime ? `<span class="text-slate-400">• ${escapeHtml(aTime)}</span>` : ''}
+                                        ${a.verified === false ? `<span class="italic text-amber-600" title="Inferred from current item state and Changed Date">• inferred</span>` : ''}
+                                    </div>
+                                </div>
+                            </div>`;
+                        }).join('')}
+                    </div>` : ''}
+
                 <div class="flex flex-wrap items-center justify-between gap-2 mt-2 pt-2 border-t border-slate-100">
                     <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px]">
                         <span class="text-slate-500"><strong class="text-slate-400 uppercase tracking-tight">Dev:</strong> ${escapeHtml(s.assignedTo)}</span>
                         <span class="text-slate-500"><strong class="text-slate-400 uppercase tracking-tight">QA:</strong> ${escapeHtml(s.tester)}</span>
-                        ${activePrCount > 0 && prsTouched.length === 0 ? `<span class="text-fuchsia-600 font-bold">🔀 ${activePrCount} open PR</span>` : ''}
+                        ${activePrCount > 0 ? `<span class="text-fuchsia-600 font-bold">🔀 ${activePrCount} open PR</span>` : ''}
                     </div>
-                    ${hasExpandableDetails ? `
+                    ${hiddenCount > 0 ? `
                         <button onclick="ui.toggleDailyStoryExpand('${s.id}', event)" class="text-[10px] font-bold text-google-blue hover:underline">
-                            ${isExpanded ? 'Hide details ▲' : `Details (${tasksUpdated.length} tasks${prsTouched.length ? `, ${prsTouched.length} PRs` : ''}) ▼`}
+                            ${isExpanded ? 'Show less ▲' : `Show ${hiddenCount} more action${hiddenCount > 1 ? 's' : ''} ▼`}
                         </button>` : ''}
                 </div>
             </div>
-            ${hasExpandableDetails && isExpanded ? `
-                <div class="bg-white border-t border-slate-100 px-3 py-2.5 space-y-2 text-[11px]">
-                    ${tasksUpdated.length > 0 ? `
-                        <div>
-                            <div class="text-[9px] font-black uppercase tracking-wider text-slate-400 mb-1">Tasks Updated in Period</div>
-                            <div class="space-y-1">
-                                ${tasksUpdated.map(t => `
-                                    <div class="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-slate-50 border border-slate-100">
-                                        <div class="truncate">
-                                            <span class="font-mono text-[9px] text-slate-400 mr-1">#${escapeHtml(String(t['ID'] || ''))}</span>
-                                            <span class="font-medium text-slate-700">${escapeHtml(t['Title'] || '')}</span>
-                                        </div>
-                                        <div class="flex items-center gap-1.5 shrink-0">
-                                            ${t['Activity'] ? `<span class="text-[9px] px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 font-bold">${escapeHtml(t['Activity'])}</span>` : ''}
-                                            <span class="text-[9px] px-1.5 py-0.5 rounded bg-slate-200/70 text-slate-700 font-bold">${escapeHtml(t['State'] || '')}</span>
-                                        </div>
-                                    </div>
-                                `).join('')}
-                            </div>
-                        </div>` : ''}
-                    ${prsTouched.length > 0 ? `
-                        <div>
-                            <div class="text-[9px] font-black uppercase tracking-wider text-slate-400 mb-1">Pull Requests in Period</div>
-                            <div class="space-y-1">
-                                ${prsTouched.map(pr => `
-                                    <div class="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-fuchsia-50/60 border border-fuchsia-100">
-                                        <span class="truncate font-medium text-slate-700">${pr.url ? `<a href="${escapeHtml(pr.url)}" target="_blank" rel="noopener noreferrer" class="hover:text-fuchsia-700 underline">${escapeHtml(pr.title || `PR #${pr.id}`)}</a>` : escapeHtml(pr.title || `PR #${pr.id}`)}</span>
-                                        <span class="text-[9px] px-1.5 py-0.5 rounded font-bold uppercase ${pr.status === 'completed' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'}">${escapeHtml(pr.status || 'active')}</span>
-                                    </div>
-                                `).join('')}
-                            </div>
-                        </div>` : ''}
-                </div>` : ''}
         </div>`;
     },
     async copyDailyActivitySummary() {
@@ -6493,21 +6860,22 @@ showCustomerModal(encodedCustomer) {
         }, {});
 
         let csvContent = '\uFEFF';
-        csvContent += 'Level,Identifier,Details/Title,Owner (Dev),Tester (QA),Status,Events,Latest Activity,Dev Tasks Updated,Test Tasks Updated,PRs Touched,Delayed\n';
+        csvContent += 'Level,Identifier,Details/Title,Owner (Dev),Tester (QA),Status,Action Natures,Actions Detail (Who & What),Latest Activity,Dev Tasks Updated,Test Tasks Updated,Bugs Touched,PRs Touched,Delayed\n';
         for (const branch in grouped) {
             let branchCount = 0;
             Object.values(grouped[branch]).forEach(area => Object.values(area).forEach(cust => branchCount += cust.length));
-            csvContent += `BRANCH,${csvEscape(branch)},Total Items: ${branchCount},,,,,,,,,\n`;
+            csvContent += `BRANCH,${csvEscape(branch)},Total Items: ${branchCount},,,,,,,,,,,\n`;
             for (const area in grouped[branch]) {
                 let areaCount = 0;
                 Object.values(grouped[branch][area]).forEach(cust => areaCount += cust.length);
-                csvContent += `AREA,${csvEscape(area)},Sub-total: ${areaCount},,,,,,,,,\n`;
+                csvContent += `AREA,${csvEscape(area)},Sub-total: ${areaCount},,,,,,,,,,,\n`;
                 for (const customer in grouped[branch][area]) {
                     const list = grouped[branch][area][customer];
-                    csvContent += `CUSTOMER,${csvEscape(customer)},Items: ${list.length},,,,,,,,,\n`;
+                    csvContent += `CUSTOMER,${csvEscape(customer)},Items: ${list.length},,,,,,,,,,,\n`;
                     list.forEach(entry => {
                         const s = entry.story;
-                        const evLabel = entry.events.map(e => e.label).join(' | ');
+                        const natureLabels = (entry.natures || []).map(n => this.getDailyNatureMeta(n).label).join(' | ');
+                        const actionsDetail = (entry.actions || []).map(a => `${a.summary}${a.actor ? ` (by ${a.actor})` : ''}`).join(' ; ');
                         const latestTime = entry.latestTs ? new Date(entry.latestTs).toLocaleString('en-GB') : '';
                         csvContent += [
                             'STORY',
@@ -6516,17 +6884,19 @@ showCustomerModal(encodedCustomer) {
                             csvEscape(s.assignedTo),
                             csvEscape(s.tester),
                             csvEscape(s.state),
-                            csvEscape(evLabel),
+                            csvEscape(natureLabels),
+                            csvEscape(actionsDetail),
                             csvEscape(latestTime),
                             entry.devTasksCount,
                             entry.testTasksCount,
+                            (entry.bugsUpdated || []).length,
                             entry.prsTouched.length,
                             entry.isDelayed ? 'YES' : 'NO'
                         ].join(',') + '\n';
                     });
                 }
             }
-            csvContent += ',,,,,,,,,,,\n';
+            csvContent += ',,,,,,,,,,,,,\n';
         }
         const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
         const link = document.createElement('a');
