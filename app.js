@@ -2186,17 +2186,41 @@ const whatsappClient = {
         }, 25000);
     },
 
+    isAndroid() {
+        return /Android/i.test(navigator.userAgent || '');
+    },
+
+    buildTargetUrl(phone, encoded) {
+        const hasPhone = Boolean(phone);
+        if (this.isAndroid()) {
+            const fallback = hasPhone
+                ? `https://wa.me/${phone}?text=${encoded}`
+                : `https://api.whatsapp.com/send?text=${encoded}`;
+            const query = hasPhone ? `phone=${phone}&text=${encoded}` : `text=${encoded}`;
+            return `intent://send?${query}#Intent;scheme=whatsapp;package=com.whatsapp.w4b;S.browser_fallback_url=${encodeURIComponent(fallback)};end`;
+        }
+        if (this.isMobile()) {
+            return hasPhone
+                ? `https://wa.me/${phone}?text=${encoded}`
+                : `https://api.whatsapp.com/send?text=${encoded}`;
+        }
+        return hasPhone
+            ? `whatsapp://send?phone=${phone}&text=${encoded}`
+            : `whatsapp://send?text=${encoded}`;
+    },
+
     openWhatsAppUrl(url) {
-        if (String(url || '').startsWith('whatsapp://')) {
+        const raw = String(url || '');
+        if (raw.startsWith('whatsapp://') || raw.startsWith('intent://')) {
             const a = document.createElement('a');
-            a.href = url;
+            a.href = raw;
             a.style.display = 'none';
             document.body.appendChild(a);
             a.click();
             a.remove();
             return true;
         }
-        return window.open(url, '_blank', 'noopener');
+        return window.open(raw, '_blank', 'noopener');
     },
 
     triggerAfterDelivery(stories, recipientName, finalText) {
@@ -2223,10 +2247,7 @@ const whatsappClient = {
             if (!contact.phone) {
                 return { sent: false, reason: 'missing_phone' };
             }
-            const url = mobile
-                ? `https://wa.me/${contact.phone}?text=${encoded}`
-                : `whatsapp://send?phone=${contact.phone}&text=${encoded}`;
-
+            const url = this.buildTargetUrl(contact.phone, encoded);
             this.openWhatsAppUrl(url);
             return { sent: true, mode: 'phone', name, phone: contact.phone, mobile };
         }
@@ -2237,10 +2258,7 @@ const whatsappClient = {
             }
             this.copyText(contact.groupName);
 
-            const url = mobile
-                ? `https://api.whatsapp.com/send?text=${encoded}`
-                : `whatsapp://send?text=${encoded}`;
-
+            const url = this.buildTargetUrl('', encoded);
             this.openWhatsAppUrl(url);
             this.showGroupHelperBanner(contact.groupName, message);
             return { sent: true, mode: 'group', name, groupName: contact.groupName, mobile };
@@ -2257,7 +2275,6 @@ const whatsappClient = {
         const valueEl = document.getElementById(`wa-val-${idx}`);
         const type = typeEl?.value || '';
         const rawVal = (valueEl?.value || '').trim();
-        const mobile = this.isMobile();
         const testMsg = `رسالة تجريبية - Iteration Tracker (${name})`;
         const encoded = encodeURIComponent(testMsg);
 
@@ -2266,10 +2283,7 @@ const whatsappClient = {
             if (!phone) {
                 return ui.showToast('أدخل رقم هاتف صحيح أولاً (مثال: 01012345678 أو 201012345678)', 'error');
             }
-            const url = mobile
-                ? `https://wa.me/${phone}?text=${encoded}`
-                : `whatsapp://send?phone=${phone}&text=${encoded}`;
-            this.openWhatsAppUrl(url);
+            this.openWhatsAppUrl(this.buildTargetUrl(phone, encoded));
             return;
         }
 
@@ -2278,10 +2292,7 @@ const whatsappClient = {
                 return ui.showToast('أدخل اسم الجروب للبحث عنه في واتساب أولاً', 'error');
             }
             this.copyText(rawVal);
-            const url = mobile
-                ? `https://api.whatsapp.com/send?text=${encoded}`
-                : `whatsapp://send?text=${encoded}`;
-            this.openWhatsAppUrl(url);
+            this.openWhatsAppUrl(this.buildTargetUrl('', encoded));
             this.showGroupHelperBanner(rawVal, testMsg);
             return;
         }
