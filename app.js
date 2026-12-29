@@ -36,6 +36,7 @@ let db = {
     holidays: [],
     deliveryLogs: [],
     deliveryPresets: [],
+    deliveryContacts: {},
     currentStories: [],
     customTags: [],
     backlogStories: [],
@@ -560,6 +561,7 @@ const auth = {
                     db.sha = metaData.sha;
                     if (!db.customTags) db.customTags = [];
                     if (!Array.isArray(db.deliveryPresets)) db.deliveryPresets = [];
+                    if (!db.deliveryContacts || typeof db.deliveryContacts !== 'object' || Array.isArray(db.deliveryContacts)) db.deliveryContacts = {};
                     if (!db.backlogStories) db.backlogStories = [];
                     if (!db.areaComments) db.areaComments = [];
                     if (!db.standupCommentsStore) db.standupCommentsStore = {};
@@ -693,6 +695,7 @@ const dataProcessor = {
             db = await response.json();
             if (!db.customTags) db.customTags = [];
             if (!Array.isArray(db.deliveryPresets)) db.deliveryPresets = [];
+            if (!db.deliveryContacts || typeof db.deliveryContacts !== 'object' || Array.isArray(db.deliveryContacts)) db.deliveryContacts = {};
             if (!db.backlogStories) db.backlogStories = [];
             if (!db.areaComments) db.areaComments = [];
             if (!db.standupCommentsStore) db.standupCommentsStore = {};
@@ -1989,6 +1992,480 @@ const timelineManager = {
 // UI RENDERING (UPDATED WITH NEW CLASSES & LIGHT BACKGROUNDS)
 // =================================================================
 // =================================================================
+// WHATSAPP CLIENT HELPER (Client-Side Only: GitHub Pages / Laptop & Mobile)
+// Based on the deep-link principle from WhatsAppSender.cs
+// =================================================================
+const whatsappClient = {
+    WINDOW_NAME: 'whatsapp_web_sender',
+    AUTO_SEND_KEY: 'delivery_auto_whatsapp',
+
+    isAutoSendEnabled() {
+        try {
+            const val = localStorage.getItem(this.AUTO_SEND_KEY);
+            return val === null ? true : val === 'true';
+        } catch (e) {
+            return true;
+        }
+    },
+
+    setAutoSendEnabled(enabled) {
+        try {
+            localStorage.setItem(this.AUTO_SEND_KEY, enabled ? 'true' : 'false');
+        } catch (e) {}
+    },
+
+    isMobile() {
+        const ua = navigator.userAgent || '';
+        if (/Android|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua)) {
+            return true;
+        }
+        return false;
+    },
+
+    toAsciiDigits(input) {
+        return String(input || '')
+            .replace(/[\u0660-\u0669]/g, ch => String(ch.charCodeAt(0) - 0x0660))
+            .replace(/[\u06F0-\u06F9]/g, ch => String(ch.charCodeAt(0) - 0x06F0));
+    },
+
+    normalizePhone(raw) {
+        if (!raw) return '';
+        let digits = this.toAsciiDigits(raw).replace(/\D/g, '');
+        if (!digits) return '';
+        if (digits.startsWith('00')) {
+            digits = digits.slice(2);
+        }
+        // Handle Egyptian local numbers: 010/011/012/015 + 8 digits -> 201...
+        if (/^01[0125]\d{8}$/.test(digits)) {
+            digits = '20' + digits.slice(1);
+        }
+        if (digits.length < 8 || digits.length > 15) {
+            return '';
+        }
+        return digits;
+    },
+
+    ensureStore() {
+        if (!db.deliveryContacts || typeof db.deliveryContacts !== 'object' || Array.isArray(db.deliveryContacts)) {
+            db.deliveryContacts = {};
+        }
+        return db.deliveryContacts;
+    },
+
+    getContact(name) {
+        const key = String(name || '').trim();
+        if (!key) return null;
+        const store = this.ensureStore();
+        const entry = store[key];
+        if (!entry || typeof entry !== 'object') return null;
+
+        const type = entry.type === 'group' ? 'group' : (entry.type === 'phone' ? 'phone' : '');
+        const phone = this.normalizePhone(entry.phone || '');
+        const groupName = String(entry.groupName || '').trim();
+
+        if (type === 'phone' && phone) {
+            return { type: 'phone', phone, groupName: '' };
+        }
+        if (type === 'group' && groupName) {
+            return { type: 'group', phone: '', groupName };
+        }
+        return null;
+    },
+
+    resolveRecipientContact(recipientName, finalText) {
+        const directName = String(recipientName || '').trim();
+        if (directName) {
+            const directContact = this.getContact(directName);
+            if (directContact) {
+                return { name: directName, contact: directContact };
+            }
+        }
+
+        const text = String(finalText || '').trim();
+        if (!text) return null;
+
+        const store = this.ensureStore();
+        const keys = Object.keys(store)
+            .map(k => k.trim())
+            .filter(Boolean)
+            .sort((a, b) => b.length - a.length);
+
+        for (const key of keys) {
+            if (text.includes(key)) {
+                const contact = this.getContact(key);
+                if (contact) {
+                    return { name: key, contact };
+                }
+            }
+        }
+        return null;
+    },
+
+    buildDeliveryMessage(stories) {
+        const list = (stories || []).filter(Boolean);
+        if (list.length === 0) return '';
+
+        if (list.length === 1) {
+            const s = list[0];
+            const lines = [`تسليم Story #${s.id}`];
+            if (s.title) lines.push(String(s.title).trim());
+            if (s.area) lines.push(`Area: ${String(s.area).trim()}`);
+            return lines.join('\n');
+        }
+
+        const lines = [`تم تسليم (${list.length}):`];
+        list.forEach(s => {
+            lines.push(`- #${s.id} ${String(s.title || '').trim()}`);
+        });
+        return lines.join('\n');
+    },
+
+    async copyText(text) {
+        const value = String(text || '');
+        if (!value) return false;
+        try {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                await navigator.clipboard.writeText(value);
+                return true;
+            }
+        } catch (e) {}
+
+        try {
+            const ta = document.createElement('textarea');
+            ta.value = value;
+            ta.style.position = 'fixed';
+            ta.style.left = '-9999px';
+            ta.style.top = '0';
+            document.body.appendChild(ta);
+            ta.focus();
+            ta.select();
+            const ok = document.execCommand('copy');
+            ta.remove();
+            return ok;
+        } catch (e) {
+            return false;
+        }
+    },
+
+    showGroupHelperBanner(groupName, messageText) {
+        const existing = document.getElementById('wa-group-helper-banner');
+        if (existing) existing.remove();
+
+        const banner = document.createElement('div');
+        banner.id = 'wa-group-helper-banner';
+        banner.dir = 'rtl';
+        banner.className = 'fixed bottom-4 right-4 left-4 sm:left-auto sm:w-96 z-[5000] bg-white border-2 border-emerald-500 rounded-xl shadow-2xl p-4 space-y-2.5';
+        banner.innerHTML = `
+            <div class="flex items-start justify-between gap-2">
+                <div>
+                    <div class="font-bold text-emerald-700 text-sm">👥 إرسال لجروب واتساب</div>
+                    <div class="text-xs text-gray-600 mt-0.5">
+                        تم فتح واتساب — ابحث عن الجروب: <b class="text-slate-900">${escapeHtml(groupName)}</b> وألصق الرسالة.
+                    </div>
+                </div>
+                <button type="button" onclick="this.closest('#wa-group-helper-banner').remove()" class="text-gray-400 hover:text-gray-700 text-lg leading-none font-bold">&times;</button>
+            </div>
+            <div class="flex flex-wrap gap-2">
+                <button type="button" id="wa-copy-group-btn" class="btn btn-outline py-1 px-2.5 text-xs border-emerald-400 text-emerald-700 hover:bg-emerald-50">
+                    📋 نسخ اسم الجروب
+                </button>
+                <button type="button" id="wa-copy-msg-btn" class="btn btn-success py-1 px-2.5 text-xs">
+                    📄 نسخ الرسالة
+                </button>
+            </div>
+        `;
+        document.body.appendChild(banner);
+
+        banner.querySelector('#wa-copy-group-btn')?.addEventListener('click', async () => {
+            await this.copyText(groupName);
+            ui.showToast(`تم نسخ اسم الجروب: ${groupName}`, 'success');
+        });
+        banner.querySelector('#wa-copy-msg-btn')?.addEventListener('click', async () => {
+            await this.copyText(messageText);
+            ui.showToast('تم نسخ رسالة التسليم', 'success');
+        });
+
+        setTimeout(() => {
+            if (banner.parentNode) banner.remove();
+        }, 25000);
+    },
+
+    openWhatsAppUrl(url) {
+        const mobile = this.isMobile();
+        if (mobile) {
+            return window.open(url, '_blank', 'noopener');
+        }
+        return window.open(url, this.WINDOW_NAME);
+    },
+
+    triggerAfterDelivery(stories, recipientName, finalText) {
+        if (!this.isAutoSendEnabled()) {
+            return { sent: false, reason: 'disabled' };
+        }
+
+        const resolved = this.resolveRecipientContact(recipientName, finalText);
+        if (!resolved) {
+            // No linked phone number or group name -> do not send/open anything.
+            return { sent: false, reason: 'missing_contact' };
+        }
+
+        const message = this.buildDeliveryMessage(stories);
+        if (!message) {
+            return { sent: false, reason: 'empty_message' };
+        }
+
+        const { name, contact } = resolved;
+        const encoded = encodeURIComponent(message);
+        const mobile = this.isMobile();
+
+        if (contact.type === 'phone') {
+            if (!contact.phone) {
+                return { sent: false, reason: 'missing_phone' };
+            }
+            const url = mobile
+                ? `https://wa.me/${contact.phone}?text=${encoded}`
+                : `https://web.whatsapp.com/send?phone=${contact.phone}&text=${encoded}`;
+
+            const win = this.openWhatsAppUrl(url);
+            if (!win && !mobile) {
+                ui.showToast('المتصفح منع فتح نافذة واتساب (Popup Blocked). اسمح بالنوافذ المنبثقة للموقع.', 'error');
+            }
+            return { sent: true, mode: 'phone', name, phone: contact.phone, mobile };
+        }
+
+        if (contact.type === 'group') {
+            if (!contact.groupName) {
+                return { sent: false, reason: 'missing_group_name' };
+            }
+            this.copyText(message);
+
+            const url = mobile
+                ? `https://api.whatsapp.com/send?text=${encoded}`
+                : `https://web.whatsapp.com/`;
+
+            const win = this.openWhatsAppUrl(url);
+            if (!win && !mobile) {
+                ui.showToast('المتصفح منع فتح نافذة واتساب (Popup Blocked). اسمح بالنوافذ المنبثقة للموقع.', 'error');
+            }
+            this.showGroupHelperBanner(contact.groupName, message);
+            return { sent: true, mode: 'group', name, groupName: contact.groupName, mobile };
+        }
+
+        return { sent: false, reason: 'missing_contact' };
+    },
+
+    testContact(idx) {
+        const name = deliveryHelper.getRecipients()[idx];
+        if (!name) return;
+
+        const typeEl = document.getElementById(`wa-type-${idx}`);
+        const valueEl = document.getElementById(`wa-val-${idx}`);
+        const type = typeEl?.value || '';
+        const rawVal = (valueEl?.value || '').trim();
+        const mobile = this.isMobile();
+        const testMsg = `رسالة تجريبية - Iteration Tracker (${name})`;
+        const encoded = encodeURIComponent(testMsg);
+
+        if (type === 'phone') {
+            const phone = this.normalizePhone(rawVal);
+            if (!phone) {
+                return ui.showToast('أدخل رقم هاتف صحيح أولاً (مثال: 01012345678 أو 201012345678)', 'error');
+            }
+            const url = mobile
+                ? `https://wa.me/${phone}?text=${encoded}`
+                : `https://web.whatsapp.com/send?phone=${phone}&text=${encoded}`;
+            this.openWhatsAppUrl(url);
+            return;
+        }
+
+        if (type === 'group') {
+            if (!rawVal) {
+                return ui.showToast('أدخل اسم الجروب للبحث عنه في واتساب أولاً', 'error');
+            }
+            this.copyText(testMsg);
+            const url = mobile
+                ? `https://api.whatsapp.com/send?text=${encoded}`
+                : `https://web.whatsapp.com/`;
+            this.openWhatsAppUrl(url);
+            this.showGroupHelperBanner(rawVal, testMsg);
+            return;
+        }
+
+        ui.showToast('اختر نوع الربط (رقم هاتف أو جروب) أولاً.', 'error');
+    },
+
+    onTypeChange(idx) {
+        const typeEl = document.getElementById(`wa-type-${idx}`);
+        const valEl = document.getElementById(`wa-val-${idx}`);
+        const hintEl = document.getElementById(`wa-hint-${idx}`);
+        if (!typeEl || !valEl) return;
+
+        const t = typeEl.value;
+        if (t === 'phone') {
+            valEl.disabled = false;
+            valEl.placeholder = 'مثال: 01012345678 أو 201012345678';
+            valEl.setAttribute('dir', 'ltr');
+            this.updatePhoneHint(idx);
+        } else if (t === 'group') {
+            valEl.disabled = false;
+            valEl.placeholder = 'اسم الجروب كما يظهر في واتساب...';
+            valEl.setAttribute('dir', 'auto');
+            if (hintEl) hintEl.textContent = 'سيتم نسخ الرسالة وفتح واتساب للبحث عن الجروب بالاسم';
+        } else {
+            valEl.disabled = true;
+            valEl.value = '';
+            valEl.placeholder = 'غير مرتبط (لن يُفتح واتساب)';
+            if (hintEl) hintEl.textContent = '';
+        }
+    },
+
+    updatePhoneHint(idx) {
+        const typeEl = document.getElementById(`wa-type-${idx}`);
+        const valEl = document.getElementById(`wa-val-${idx}`);
+        const hintEl = document.getElementById(`wa-hint-${idx}`);
+        if (!typeEl || !valEl || !hintEl || typeEl.value !== 'phone') return;
+
+        const raw = valEl.value.trim();
+        if (!raw) {
+            hintEl.textContent = '';
+            return;
+        }
+        const normalized = this.normalizePhone(raw);
+        if (normalized) {
+            hintEl.className = 'text-[10px] text-emerald-600 mt-0.5 font-mono';
+            hintEl.textContent = `✓ ${normalized}`;
+        } else {
+            hintEl.className = 'text-[10px] text-red-500 mt-0.5';
+            hintEl.textContent = 'رقم غير مكتمل (لن يُرسل شيء)';
+        }
+    },
+
+    openContactsModal() {
+        if (currentUser?.role !== 'admin') return;
+        const modal = document.getElementById('story-modal');
+        const titleEl = document.getElementById('modal-title');
+        const body = document.getElementById('modal-body');
+        if (!modal || !titleEl || !body) return;
+
+        const recipients = deliveryHelper.getRecipients();
+        const store = this.ensureStore();
+        const modeLabel = this.isMobile() ? '📱 هاتف (تطبيق واتساب)' : '💻 لابتوب/كمبيوتر (WhatsApp Web)';
+
+        titleEl.innerText = '📲 ربط مستلمي التسليم بواتساب';
+        body.innerHTML = `
+            <div dir="rtl" class="space-y-4">
+                <div class="bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-xs text-emerald-900 space-y-1">
+                    <div class="font-bold">يعمل من جهة المتصفح (Client-Side) بدون سيرفر — الوضع الحالي: ${modeLabel}</div>
+                    <ul class="list-disc pr-4 space-y-0.5 text-emerald-800">
+                        <li><b>رقم هاتف:</b> يفتح المحادثة مباشرة بالرسالة جاهزة (مثل <code>wa.me</code> على الهاتف أو <code>web.whatsapp.com/send</code> على اللابتوب).</li>
+                        <li><b>جروب (بحث بالاسم):</b> ينسخ الرسالة ويفتح واتساب لتبحث عن الجروب بالاسم وتلصق الرسالة.</li>
+                        <li><b>بدون ربط / رقم غير موجود:</b> يتم التسليم بشكل عادي بدون فتح واتساب.</li>
+                    </ul>
+                </div>
+
+                <div class="space-y-2.5 max-h-[50vh] overflow-y-auto pl-1">
+                    ${recipients.map((name, idx) => {
+                        const existing = store[name] || {};
+                        const type = existing.type === 'group' ? 'group' : (existing.type === 'phone' ? 'phone' : '');
+                        const val = type === 'phone' ? (existing.phone || '') : (type === 'group' ? (existing.groupName || '') : '');
+                        const normalized = type === 'phone' ? this.normalizePhone(val) : '';
+                        const hintText = type === 'phone'
+                            ? (val ? (normalized ? `✓ ${normalized}` : 'رقم غير مكتمل (لن يُرسل شيء)') : '')
+                            : (type === 'group' ? 'سيتم نسخ الرسالة وفتح واتساب للبحث عن الجروب بالاسم' : '');
+                        const hintCls = type === 'phone'
+                            ? (normalized ? 'text-[10px] text-emerald-600 mt-0.5 font-mono' : 'text-[10px] text-red-500 mt-0.5')
+                            : 'text-[10px] text-gray-500 mt-0.5';
+
+                        return `
+                            <div class="p-3 rounded-lg border border-gray-200 bg-gray-50/70 space-y-2">
+                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                    <span class="font-bold text-sm text-slate-800">${deliveryHelper.isGroupName(name) ? '👥 ' : ''}${escapeHtml(name)}</span>
+                                    <div class="flex items-center gap-1.5">
+                                        <select id="wa-type-${idx}" onchange="whatsappClient.onTypeChange(${idx})" class="form-input form-input-sm w-auto py-1 px-2 text-xs bg-white">
+                                            <option value="" ${type === '' ? 'selected' : ''}>بدون ربط</option>
+                                            <option value="phone" ${type === 'phone' ? 'selected' : ''}>رقم هاتف</option>
+                                            <option value="group" ${type === 'group' ? 'selected' : ''}>جروب (بحث بالاسم)</option>
+                                        </select>
+                                        <button type="button" onclick="whatsappClient.testContact(${idx})" class="btn btn-outline py-1 px-2 text-[11px]" title="تجربة فتح واتساب">
+                                            تجربة
+                                        </button>
+                                    </div>
+                                </div>
+                                <div>
+                                    <input
+                                        id="wa-val-${idx}"
+                                        type="text"
+                                        value="${escapeHtml(val)}"
+                                        ${type === '' ? 'disabled' : ''}
+                                        dir="${type === 'phone' ? 'ltr' : 'auto'}"
+                                        oninput="whatsappClient.updatePhoneHint(${idx})"
+                                        placeholder="${type === 'phone' ? 'مثال: 01012345678 أو 201012345678' : (type === 'group' ? 'اسم الجروب كما يظهر في واتساب...' : 'غير مرتبط (لن يُفتح واتساب)')}"
+                                        class="form-input form-input-sm bg-white text-xs disabled:bg-gray-100 disabled:text-gray-400"
+                                    >
+                                    <div id="wa-hint-${idx}" class="${hintCls}">${escapeHtml(hintText)}</div>
+                                </div>
+                            </div>
+                        `;
+                    }).join('')}
+                </div>
+
+                <div class="flex justify-end gap-2 pt-3 border-t border-gray-200">
+                    <button type="button" onclick="ui.closeModal()" class="btn btn-outline">إلغاء</button>
+                    <button type="button" onclick="whatsappClient.saveContactsFromModal()" class="btn btn-success">
+                        💾 حفظ الربط على GitHub
+                    </button>
+                </div>
+            </div>
+        `;
+
+        modal.classList.remove('hidden');
+        document.body.style.overflow = 'hidden';
+    },
+
+    async saveContactsFromModal() {
+        if (currentUser?.role !== 'admin') return;
+        const recipients = deliveryHelper.getRecipients();
+        const store = this.ensureStore();
+
+        recipients.forEach((name, idx) => {
+            const typeEl = document.getElementById(`wa-type-${idx}`);
+            const valEl = document.getElementById(`wa-val-${idx}`);
+            if (!typeEl || !valEl) return;
+
+            const type = typeEl.value;
+            const rawVal = valEl.value.trim();
+
+            if (type === 'phone') {
+                const phone = this.normalizePhone(rawVal);
+                if (phone) {
+                    store[name] = { type: 'phone', phone };
+                } else {
+                    delete store[name];
+                }
+            } else if (type === 'group') {
+                if (rawVal) {
+                    store[name] = { type: 'group', groupName: rawVal };
+                } else {
+                    delete store[name];
+                }
+            } else {
+                delete store[name];
+            }
+        });
+
+        ui.closeModal();
+        ui.renderDelivery();
+
+        try {
+            await dataProcessor.saveToGitHub();
+            ui.showToast('تم حفظ أرقام وجروبات واتساب على GitHub ✅', 'success');
+        } catch (e) {
+            ui.showToast('تم الحفظ محلياً لكن فشل الحفظ على GitHub: ' + e.message, 'error');
+        }
+    }
+};
+
+// =================================================================
 // DELIVERY QUICK HELPER
 // =================================================================
 const deliveryHelper = {
@@ -2203,6 +2680,13 @@ const deliveryHelper = {
                     <select id="delivery-global-channel" onchange="deliveryHelper.defaultChannel = this.value" class="form-input form-input-sm w-auto py-1 px-2 text-xs">
                         ${this.DEFAULT_CHANNELS.map(c => `<option value="${escapeHtml(c.value)}" ${this.defaultChannel === c.value ? 'selected' : ''}>${escapeHtml(c.label)}</option>`).join('')}
                     </select>
+                    <label class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 cursor-pointer select-none font-medium" title="فتح واتساب تلقائياً عند تأكيد التسليم إذا كان المستلم مرتبطاً برقم أو جروب">
+                        <input type="checkbox" ${whatsappClient.isAutoSendEnabled() ? 'checked' : ''} onchange="whatsappClient.setAutoSendEnabled(this.checked)" class="w-3.5 h-3.5 accent-emerald-600 cursor-pointer">
+                        <span>واتساب تلقائي</span>
+                    </label>
+                    <button type="button" onclick="whatsappClient.openContactsModal()" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold transition-all">
+                        📲 ربط أرقام/جروبات
+                    </button>
                 </div>
             </div>
 
@@ -2236,13 +2720,22 @@ const deliveryHelper = {
                 ${recipients.map(name => {
                     const isGroup = this.isGroupName(name);
                     const isCustom = customSet.has(name);
+                    const waContact = whatsappClient.getContact(name);
+                    const waBadge = waContact
+                        ? (waContact.type === 'phone'
+                            ? `<span class="text-[10px] mr-1" title="مرتبط برقم: ${escapeHtml(waContact.phone)}">📱</span>`
+                            : `<span class="text-[10px] mr-1" title="مرتبط بجروب: ${escapeHtml(waContact.groupName)}">🔍</span>`)
+                        : '';
+                    const chipTitle = waContact
+                        ? (waContact.type === 'phone' ? `واتساب: ${waContact.phone}` : `بحث جروب: ${waContact.groupName}`)
+                        : 'غير مرتبط بواتساب (اضغط ربط أرقام/جروبات)';
                     const chipStyle = isGroup
                         ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
                         : 'bg-google-blue-light/60 text-google-blue border-google-blue/20 hover:bg-google-blue-light';
                     return `
-                        <span class="inline-flex items-center rounded-full border ${chipStyle} text-xs font-medium transition-all overflow-hidden">
+                        <span class="inline-flex items-center rounded-full border ${chipStyle} text-xs font-medium transition-all overflow-hidden" title="${escapeHtml(chipTitle)}">
                             <button type="button" onclick="deliveryHelper.applyPreset(decodeURIComponent('${encodeURIComponent(name)}'), false)" class="px-2.5 py-1 hover:font-semibold">
-                                ${isGroup ? '👥 ' : ''}${escapeHtml(name)}
+                                ${isGroup ? '👥 ' : ''}${escapeHtml(name)}${waBadge}
                             </button>
                             ${isCustom ? `<button type="button" title="حذف من القائمة" onclick="deliveryHelper.removeRecipient(decodeURIComponent('${encodeURIComponent(name)}'))" class="pl-2 pr-1 py-1 text-red-400 hover:text-red-600 font-bold text-[11px]">×</button>` : ''}
                         </span>
@@ -2399,6 +2892,9 @@ const deliveryHelper = {
         if (currentUser?.role !== 'admin') return;
         if (!Array.isArray(db.deliveryPresets)) return;
         db.deliveryPresets = db.deliveryPresets.filter(r => String(r).trim() !== String(name).trim());
+        if (db.deliveryContacts && typeof db.deliveryContacts === 'object') {
+            delete db.deliveryContacts[String(name).trim()];
+        }
         ui.renderDelivery();
         try {
             await dataProcessor.saveToGitHub();
@@ -3838,6 +4334,12 @@ const ui = {
         const to = (bulkInput?.value || deliveryHelper.bulkComment || '').trim();
         if (!to) return ui.showToast("اكتب كومنت التسليم أو اختر مستلم من المساعد السريع", "error");
 
+        // Trigger WhatsApp synchronously inside user gesture (only if recipient has phone or group name)
+        const storiesForWa = ids
+            .map(id => currentData.find(s => String(s.id) === String(id)) || (db.currentStories || []).find(s => String(s.id) === String(id)))
+            .filter(Boolean);
+        whatsappClient.triggerAfterDelivery(storiesForWa, '', to);
+
         deliveryHelper.setLastDeliveryText(to);
         const nowDate = new Date().toLocaleDateString();
         const nowTs = Date.now();
@@ -3909,6 +4411,12 @@ const ui = {
             to = (finalInput?.value || '').trim();
         }
         if (!to) return ui.showToast("اكتب المستلم أو اختره من المساعد السريع", "error");
+
+        // Trigger WhatsApp synchronously inside user gesture (only if recipient has phone or group name)
+        const storyForWa = currentData.find(s => String(s.id) === String(id))
+            || (db.currentStories || []).find(s => String(s.id) === String(id))
+            || { id, title: '', area: '' };
+        whatsappClient.triggerAfterDelivery([storyForWa], recipientInput?.value || '', to);
 
         deliveryHelper.setLastDeliveryText(to);
         if (!db.deliveryLogs.some(l => String(l.storyId) === String(id))) {
